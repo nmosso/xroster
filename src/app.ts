@@ -33,8 +33,10 @@ import { createSecurityProbes, type SecurityProbes } from './tools/securityProbe
 import { createServer } from './server';
 import { createApiRouter } from './web/apiRouter';
 import { createApiV2Router } from './web/apiV2Router';
+import { createApiM2mRouter } from './web/apiM2mRouter';
 import { WebAuth } from './web/auth';
 import { createOrgCore, type OrgCore } from './org/core';
+import { loadReleaseCatalog } from './org/releaseCatalog';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
@@ -144,9 +146,10 @@ export function createApp(cfg: AppConfig, deps: AppDeps = {}): App {
     // Ola 2 (REQ-2026-015): rutinas deterministas de Axelrod (08:15) antes que las de Jarvis (08:30).
     const notify = (text: string): Promise<void> => jarvis.notify(text);
     const scheduler = orgCore.scheduler;
-    // Ola 3 (REQ-2026-016): se registran antes que Axelrod/Jarvis para que el digest lea los cortes del mismo tick.
+    // Ola 3 (REQ-2026-016) + Catálogo de Releases (REQ-2026-020): se valida fail-fast al arranque.
+    const releaseCatalog = loadReleaseCatalog(deps.orgDir, cfg.releaseTemplateEnv);
     const cerverus = new Cerverus({
-        core: orgCore, store, notify, logger, authFailures: (ms) => webAuth.authFailures(ms),
+        core: orgCore, store, notify, logger, catalog: releaseCatalog, authFailures: (ms) => webAuth.authFailures(ms),
         authFailThreshold: cfg.cerverus.authFailThreshold, authP0Threshold: cfg.cerverus.authP0Threshold,
         probes: deps.securityProbes ?? createSecurityProbes({
             tlsHost: cfg.cerverus.tlsHost, tlsMinDays: cfg.cerverus.tlsMinDays, internalCheckUrl: cfg.cerverus.internalCheckUrl,
@@ -159,22 +162,30 @@ export function createApp(cfg: AppConfig, deps: AppDeps = {}): App {
     atlas.register(scheduler);
     new TankRoutines({ core: orgCore, store, tank, monitoring, atlas, notify, logger }).register(scheduler);
     new ShikamaruRoutines({ core: orgCore, store, repo, shikamaru, atlas, notify, logger }).register(scheduler);
-    // Ola 4 (REQ-2026-017): Semaphore UI es el único ejecutor; dry-run salvo SKIPPER_DRY_RUN=false.
+    // Ola 4 (REQ-2026-017) + Pipelines Multi-Etapa (REQ-2026-020): Semaphore UI es el único ejecutor; dry-run salvo SKIPPER_DRY_RUN=false.
     const semaphore = new SemaphoreClient({
         baseUrl: cfg.semaphore.url, token: cfg.semaphore.apiToken, user: cfg.semaphore.user, password: cfg.semaphore.password,
-        allowedProjectId: cfg.semaphore.projectId, allowedTemplates: cfg.semaphore.allowedTemplates, fetchImpl
+        allowedProjectId: cfg.semaphore.projectId, allowedTemplates: cfg.semaphore.allowedTemplates,
+        catalogTemplates: releaseCatalog.templateIds, fetchImpl
     });
-    new Skipper({
+    const skipper = new Skipper({
         core: orgCore, store, atlas, notify, logger, semaphore, dryRun: cfg.skipper.dryRun,
         taskTimeoutMs: cfg.skipper.taskTimeoutMs, smokeTimeoutMs: cfg.skipper.smokeTimeoutMs, pollIntervalMs: deps.skipperPollMs,
-        tools: new DeployTools({ semaphore, projectId: cfg.semaphore.projectId, allowedTemplates: cfg.semaphore.allowedTemplates, smokeTimeoutMs: cfg.skipper.smokeTimeoutMs, fetchImpl })
-    }).register(scheduler);
+        tools: new DeployTools({
+            semaphore, projectId: cfg.semaphore.projectId, allowedTemplates: cfg.semaphore.allowedTemplates,
+            catalog: releaseCatalog, smokeTimeoutMs: cfg.skipper.smokeTimeoutMs, fetchImpl
+        })
+    });
+    skipper.register(scheduler);
     const axelrod = new Axelrod({
         core: orgCore, store, notify, logger, onHeadroom: () => scheduler.runNow('shikamaru', 'headroom-architecture-review')
     });
     axelrod.register(scheduler);
     new JarvisRoutines({ core: orgCore, store, axelrod, notify, logger }).register(scheduler);
     const apiV2 = createApiV2Router({ auth: webAuth, core: orgCore, notify, releases, logger });
+    const apiM2m = createApiM2mRouter({
+        token: cfg.m2mToken, core: orgCore, catalog: releaseCatalog, skipper, semaphore, dryRun: cfg.skipper.dryRun, notify, logger
+    });
     const api = createApiRouter({
         auth: webAuth, store, approvals, sentinel, logger, notify, orgCore,
         probes: {
@@ -186,7 +197,7 @@ export function createApp(cfg: AppConfig, deps: AppDeps = {}): App {
         logger.warn('cpanel-roster deshabilitado: falta ROSTER_WEB_PASSWORD o ROSTER_SESSION_SECRET (/api/* responde 503)');
     }
     const staticDir = deps.webStaticDir !== undefined ? deps.webStaticDir : (existsSync(join(DEFAULT_WEB_DIR, 'index.html')) ? DEFAULT_WEB_DIR : null);
-    const server = createServer({ secret: cfg.webhookSecret, onMessage: (p) => jarvis.handle(p), api, apiV2, staticDir, logger });
+    const server = createServer({ secret: cfg.webhookSecret, onMessage: (p) => jarvis.handle(p), api, apiV2, apiM2m, staticDir, logger });
 
     let stopping: Promise<void> | null = null;
 

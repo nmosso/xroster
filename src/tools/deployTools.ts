@@ -1,7 +1,9 @@
 // Preflight, polling y smoke test de releases (REQ-2026-017 T-02 · RF-01/RF-02/RF-04). Solo lectura: aquí no se dispara ninguna tarea.
 import { errorMessage } from '../core/logger';
 import { neutralize, truncate } from '../core/text';
-import { APPROVED_TEMPLATES, type SemaphoreClient } from './semaphoreClient';
+import { findProject, templatesOf, type ReleaseCatalog, type ReleaseMode } from '../org/releaseCatalog';
+import { ReleasePlanError, buildReleasePlan, type ReleaseStep } from '../org/releasePlanner';
+import { APPROVED_TEMPLATES, isTemplateEnabled, type SemaphoreClient } from './semaphoreClient';
 
 /** Estados en los que Semaphore ya no ejecuta nada. Cualquier otro (incluso desconocido) cuenta como tarea activa. */
 const TERMINAL_STATUSES: ReadonlySet<string> = new Set(['success', 'error', 'stopped', 'rejected']);
@@ -36,12 +38,36 @@ export interface ReleaseSpec {
     smokeTestUrl: string | null;
 }
 
+/** Paso validado de un pipeline (REQ-2026-020). */
+export interface PipelineStage {
+    projectId: string;
+    templateId: number;
+    name: string;
+    playbook: string;
+    limit: string | null;
+    smokeTestUrl: string | null;
+}
+
+/** Parámetros validados de una orden multi-etapa. */
+export interface PipelineSpec {
+    projectId: number;
+    mode: ReleaseMode;
+    targets: string[];
+    tenants: string[];
+    stages: PipelineStage[];
+    rollbackPlan: string;
+    previousRef: string | null;
+    gitBranch: string | null;
+}
+
 export interface PreflightReport {
     ok: boolean;
     failures: string[];
     warnings: string[];
     template: { id: number; name: string; playbook: string } | null;
     release: ReleaseSpec | null;
+    /** Solo en órdenes con `steps[]`; entonces `template` y `release` son null. */
+    pipeline: PipelineSpec | null;
 }
 
 export interface TaskOutcome {
@@ -61,6 +87,8 @@ export interface DeployToolsOptions {
     semaphore: Pick<SemaphoreClient, 'getTemplate' | 'listTasks' | 'getTask' | 'getTaskOutput'>;
     projectId: number;
     allowedTemplates: readonly number[];
+    /** Catálogo de releases; sin él, las órdenes con `steps[]` quedan bloqueadas. */
+    catalog?: ReleaseCatalog;
     smokeTimeoutMs?: number;
     fetchImpl?: typeof fetch;
     now?: () => number;
@@ -77,14 +105,15 @@ export class DeployTools {
     }
 
     /** Nunca lanza: todo impedimento (también Semaphore inalcanzable) es un fallo del reporte. */
-    async runPreflight(payload: Record<string, unknown>): Promise<PreflightReport> {
+    async runPreflight(payload: Record<string, unknown>, kind: 'deploy' | 'rollback' = 'deploy'): Promise<PreflightReport> {
+        if (payload['steps'] !== undefined) return this.pipelinePreflight(payload, kind);
         const failures: string[] = [];
         const warnings: string[] = [];
         const release = this.parse(payload, failures);
         const sql = scanPayload(payload);
         if (sql) failures.push(sql);
         const report = (template: PreflightReport['template'] = null): PreflightReport =>
-            ({ ok: failures.length === 0, failures: failures.map(neutralize), warnings: warnings.map(neutralize), template, release: failures.length === 0 ? release : null });
+            ({ ok: failures.length === 0, failures: failures.map(neutralize), warnings: warnings.map(neutralize), template, release: failures.length === 0 ? release : null, pipeline: null });
         if (failures.length > 0) return report();
 
         const given = payload['arguments'];
@@ -102,6 +131,45 @@ export class DeployTools {
         } catch (err) {
             failures.push(errorMessage(err));
             return report();
+        }
+    }
+
+    /** L0 sobre todos los pasos: un solo impedimento bloquea el pipeline completo. */
+    private async pipelinePreflight(payload: Record<string, unknown>, kind: 'deploy' | 'rollback'): Promise<PreflightReport> {
+        const failures: string[] = [];
+        const warnings: string[] = [];
+        const pipeline = this.parsePipeline(payload, kind, failures);
+        const sql = scanPayload(payload);
+        if (sql) failures.push(sql);
+        const report = (): PreflightReport => ({
+            ok: failures.length === 0, failures: failures.map(neutralize), warnings: warnings.map(neutralize), template: null, release: null, pipeline: failures.length === 0 ? pipeline : null
+        });
+        if (failures.length > 0 || !pipeline) return report();
+        try {
+            const tasks = await this.o.semaphore.listTasks(this.o.projectId);
+            await Promise.all(pipeline.stages.map(async (s) => {
+                try {
+                    const t = await this.template(s.templateId);
+                    if (t.playbook !== s.playbook) warnings.push(`${s.projectId}: el playbook en Semaphore (${t.playbook || 'sin dato'}) difiere del catálogo (${s.playbook})`);
+                } catch (err) {
+                    failures.push(`${s.projectId} [${s.templateId}]: ${errorMessage(err)}`);
+                }
+                const busy = tasks.find((t) => t.template_id === s.templateId && isActiveTask(t.status));
+                if (busy) failures.push(`${s.projectId}: el template ${s.templateId} ya tiene la tarea ${busy.id} en curso (${busy.status})`);
+            }));
+        } catch (err) {
+            failures.push(errorMessage(err));
+        }
+        return report();
+    }
+
+    /** Motivo por el que el template no puede dispararse ahora (también si no se pudo verificar); null = libre. */
+    async busyReason(templateId: number): Promise<string | null> {
+        try {
+            const busy = (await this.o.semaphore.listTasks(this.o.projectId)).find((t) => t.template_id === templateId && isActiveTask(t.status));
+            return busy ? `el template ${templateId} ya tiene la tarea ${busy.id} en curso (${busy.status})` : null;
+        } catch (err) {
+            return `no se pudo verificar el template ${templateId}: ${neutralize(errorMessage(err))}`;
         }
     }
 
@@ -152,6 +220,49 @@ export class DeployTools {
         const t = await this.o.semaphore.getTemplate(this.o.projectId, id);
         if (t.id !== id || (t.project_id !== undefined && t.project_id !== this.o.projectId)) throw new Error(`el template devuelto por Semaphore no coincide con ${this.o.projectId}/${id}`);
         return { id, name: neutralize(t.name ?? ''), playbook: neutralize(t.playbook ?? '') };
+    }
+
+    /** Los pasos se recalculan desde el catálogo: un payload no puede omitir el backup ni alterar template o alcance. */
+    private parsePipeline(p: Record<string, unknown>, kind: 'deploy' | 'rollback', failures: string[]): PipelineSpec | null {
+        const { catalog } = this.o;
+        if (!catalog) {
+            failures.push('catálogo de releases no disponible: no se admiten pipelines');
+            return null;
+        }
+        if (p['template_id'] !== undefined) failures.push('template_id y steps son excluyentes');
+        if (p['project_id'] !== this.o.projectId) failures.push(`project_id fuera de whitelist (solo ${this.o.projectId})`);
+        const plan = typeof p['rollback_plan'] === 'string' ? p['rollback_plan'].trim() : '';
+        if (isEmptyPlan(plan)) failures.push('falta rollback_plan explícito');
+        const given = Array.isArray(p['steps']) ? (p['steps'] as unknown[]).map((s) => (typeof s === 'object' && s !== null ? s : {}) as Record<string, unknown>) : [];
+        if (given.length === 0) {
+            failures.push('pasos del pipeline vacíos o con formato inválido');
+            return null;
+        }
+        try {
+            const planned = buildReleasePlan(catalog, { mode: p['mode'], targets: p['targets'], tenants: p['tenants'], git_branch: p['git_branch'], previous_ref: p['previous_ref'] });
+            const matches = (g: Record<string, unknown>, s: ReleaseStep): boolean => g['project_id'] === s.project_id && g['template_id'] === s.template_id && g['limit'] === s.limit;
+            // Rollback: subconjunto del plan original, en el orden propuesto por Skipper y sin repetir.
+            const steps = kind === 'deploy' ? planned.steps : given.flatMap((g) => planned.steps.filter((s) => matches(g, s)));
+            const same = steps.length === given.length && steps.every((s, i) => matches(given[i]!, s)) && new Set(steps).size === steps.length;
+            if (!same) failures.push('los pasos no coinciden con el plan vigente del catálogo');
+            const stages = steps.flatMap((s): PipelineStage[] => {
+                const project = findProject(catalog, s.project_id);
+                if (s.template_id === null || !project || !templatesOf(project).includes(s.template_id)) {
+                    failures.push(`${s.project_id}: template sin dar de alta en Semaphore`);
+                    return [];
+                }
+                if (!isTemplateEnabled(s.template_id, this.o.allowedTemplates, catalog.templateIds)) failures.push(`${s.project_id}: template ${s.template_id} fuera de whitelist`);
+                return [{ projectId: s.project_id, templateId: s.template_id, name: s.name, playbook: s.playbook, limit: s.limit, smokeTestUrl: s.smoke_test_url }];
+            });
+            return {
+                projectId: this.o.projectId, mode: planned.mode, targets: planned.targets, tenants: planned.tenants, stages, rollbackPlan: plan,
+                previousRef: planned.previous_ref, gitBranch: planned.git_branch
+            };
+        } catch (err) {
+            if (!(err instanceof ReleasePlanError)) throw err;
+            failures.push(`${err.message} (${err.code})`);
+            return null;
+        }
     }
 
     private parse(p: Record<string, unknown>, failures: string[]): ReleaseSpec {

@@ -52,6 +52,10 @@ export interface AppConfig {
     /** Semaphore UI + Skipper (REQ-2026-017 §5). Sin credenciales, todo preflight queda bloqueado (fail-closed). */
     semaphore: SemaphoreConfig;
     skipper: SkipperConfig;
+    /** API M2M / MCP xRoster (REQ-2026-020). Sin token → /api/m2m/v1/* responde 503 (fail-closed). */
+    m2mToken: string | null;
+    /** Variables SEMAPHORE_TEMPLATE_* para overrides del catálogo declarativo. */
+    releaseTemplateEnv: Record<string, string | undefined>;
 }
 
 export interface SemaphoreConfig {
@@ -250,7 +254,9 @@ export function loadConfig(env: Env): AppConfig {
             password: env['ROSTER_WEB_PASSWORD'] ? env['ROSTER_WEB_PASSWORD'] : null,
             sessionSecret: opt('ROSTER_SESSION_SECRET'),
             cookieSecure: cookieSecure(str('ROSTER_COOKIE_SECURE'), str('NODE_ENV'))
-        }
+        },
+        m2mToken: opt('XROSTER_M2M_TOKEN'),
+        releaseTemplateEnv: Object.fromEntries(Object.entries(env).filter(([k]) => k.startsWith('SEMAPHORE_TEMPLATE_')))
     };
     if (problems.length > 0) throw new ConfigError(problems);
     return cfg;

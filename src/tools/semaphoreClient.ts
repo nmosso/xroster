@@ -16,6 +16,15 @@ export const APPROVED_TEMPLATES: Readonly<Record<number, { name: string; playboo
     15: { name: '9: :Loon xClientSQL Limited', playbook: '_Functions/Migrations/deploy_xclient_sql.yml', kind: 'sql', fleet: false }
 };
 
+/**
+ * Whitelist efectiva (REQ-2026-020): los templates del inventario aprobado siguen acotados por la configuración; los demás solo se
+ * habilitan por figurar en el catálogo de releases validado al arranque.
+ */
+export function isTemplateEnabled(templateId: unknown, allowedTemplates: readonly number[], catalogTemplates: readonly number[] = []): templateId is number {
+    if (typeof templateId !== 'number' || !Number.isSafeInteger(templateId)) return false;
+    return Object.hasOwn(APPROVED_TEMPLATES, templateId) ? allowedTemplates.includes(templateId) : catalogTemplates.includes(templateId);
+}
+
 export class SemaphoreForbiddenTemplateError extends Error {
     constructor(projectId: unknown, templateId?: unknown) {
         super(`Semaphore: proyecto ${String(projectId)}${templateId === undefined ? '' : ` / template ${String(templateId)}`} fuera de la whitelist aprobada`);
@@ -59,6 +68,8 @@ export interface SemaphoreClientOptions {
     password?: string | null;
     allowedProjectId: number;
     allowedTemplates: readonly number[];
+    /** Templates resueltos del catálogo de releases (REQ-2026-020). */
+    catalogTemplates?: readonly number[];
     fetchImpl?: typeof fetch;
     timeoutMs?: number;
 }
@@ -119,8 +130,8 @@ export class SemaphoreClient {
     // ---------------- HIGH (L1+): único disparo permitido ----------------
 
     async runTask(projectId: number, templateId: number, p: RunTaskParams): Promise<SemaphoreTask> {
-        // El inventario aprobado se exige además de la configuración: una whitelist mal cargada no amplía el alcance.
-        if (projectId !== this.#o.allowedProjectId || !this.#o.allowedTemplates.includes(templateId) || !Object.hasOwn(APPROVED_TEMPLATES, templateId)) {
+        // El inventario aprobado o el catálogo validado se exigen además de la configuración: una whitelist mal cargada no amplía el alcance.
+        if (projectId !== this.#o.allowedProjectId || !isTemplateEnabled(templateId, this.#o.allowedTemplates, this.#o.catalogTemplates)) {
             throw new SemaphoreForbiddenTemplateError(projectId, templateId);
         }
         const body = {

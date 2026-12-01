@@ -92,6 +92,12 @@ export class WorkOrderService {
         return this.opts.store.claimNext(agentId, this.clock());
     }
 
+    /** Reclama esa orden puntual si sigue `open` y asignada al funcionario; null si no. */
+    async claim(code: string, agentId: string): Promise<WorkOrder | null> {
+        if (!isRoleId(agentId)) throw new Error(`funcionario desconocido: ${agentId}`);
+        return this.opts.store.claimNext(agentId, this.clock(), code);
+    }
+
     async handoff(code: string, h: { actor: string; to: string; note?: string }): Promise<WorkOrder> {
         this.opts.registry.authorize(h.actor, 'wo.assign');
         if (!isRoleId(h.to)) throw new Error(`destino desconocido: ${h.to}`);
@@ -110,13 +116,14 @@ export class WorkOrderService {
         throw new MaxHopsExceededError(code, r.order?.max_hops ?? this.opts.org.limits.maxHops);
     }
 
-    async comment(code: string, actor: string, text: string): Promise<WorkOrderEvent> {
+    /** `data`: evidencia estructurada que acompaña al texto en el timeline. */
+    async comment(code: string, actor: string, text: string, data: JsonObject = {}): Promise<WorkOrderEvent> {
         this.opts.registry.authorize(actor, 'wo.comment');
         const body = (text ?? '').trim();
         if (!body) throw new Error('el comentario no puede estar vacío');
         const wo = await this.mustGet(code);
         return this.opts.store.appendEvent({
-            work_order_id: wo.id, actor_id: actor, event_type: 'comment', from_agent: null, to_agent: null, details: { text: body.slice(0, MAX_TEXT) }
+            work_order_id: wo.id, actor_id: actor, event_type: 'comment', from_agent: null, to_agent: null, details: { ...data, text: body.slice(0, MAX_TEXT) }
         }, this.clock());
     }
 

@@ -19,6 +19,8 @@ export interface ServerOptions {
     api?: HttpHandler;
     /** API v2 de lectura del núcleo organizacional (`/api/v2/*`, REQ-2026-014 §6). Sin handler → la atiende `api`. */
     apiV2?: HttpHandler;
+    /** API M2M / MCP (`/api/m2m/v1/*`, REQ-2026-020 RF-04). Sin handler → 404. */
+    apiM2m?: HttpHandler;
     /** Directorio del SPA compilado (`dist/web`). Sin directorio → 404 para rutas no-API. */
     staticDir?: string | null;
     logger?: Logger;
@@ -129,6 +131,19 @@ export function createServer(opts: ServerOptions): http.Server {
 
         if (req.method === 'GET' && path === '/health') {
             send(res, 200, { status: 'ok', service: 'xroster' });
+            return;
+        }
+        const isM2m = path === '/api/m2m/v1' || path.startsWith('/api/m2m/v1/');
+        if (isM2m) {
+            if (!opts.apiM2m) {
+                send(res, 404, { error: 'not_found' });
+                return;
+            }
+            opts.apiM2m(req, res).catch((err: unknown) => {
+                logger.error('error en API M2M', { path, error: errorMessage(err) });
+                if (!res.headersSent) send(res, 500, { error: 'internal' });
+                else res.destroy();
+            });
             return;
         }
         const isV2 = path === '/api/v2' || path.startsWith('/api/v2/');

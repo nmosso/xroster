@@ -2,8 +2,8 @@
 
 | Metadato | Detalle |
 | :--- | :--- |
-| **Spec** | `REQ-2026-012` + `REQ-2026-013` (Fase 1) · `REQ-2026-014`/`015`/`016`/`017` (Olas 1/2/3/4) · RFC `RFC-2026-004` |
-| **Estado** | Fase 1 completa · **xRoster v2 CERRADO: Olas 1, 2, 3 y 4 completas en código** · tsc limpio · `npm test` 584/584 |
+| **Spec** | `REQ-2026-012`/`013` (Fase 1) · `REQ-2026-014..017` (Olas 1-4) · `REQ-2026-020` (Skipper Universal + MCP) · `RFC-2026-004` |
+| **Estado** | **xRoster v2 + REQ-2026-020 TERMINADOS en código** · `tsc --noEmit` + `build` + `build:mcp` limpios · `npm test` **636/636** |
 | **Última actualización** | 2026-12-01 |
 | **Pendiente fuera de este repo** | T-01 Fase 1 (forward en `xBackend`) · actualizar `Planning-X/Memory/INDEX.md` |
 
@@ -134,16 +134,11 @@ test/*.test.ts (npm test) · test/sql/*.test.ts (npm run test:sql, requiere TEST
 - cpanel-roster: `ROSTER_WEB_USER/PASSWORD`, `ROSTER_SESSION_SECRET` (`openssl rand -hex 32`) y `ROSTER_COOKIE_SECURE` en
   `../.env.roster`. Nginx: `deploy/nginx-roster.xisrv.xyz.conf` → sites-available, `certbot --nginx -d roster.xisrv.xyz`, `nginx -t && reload`.
 ## 5. Verificación
-- 2026-12-01: `npx tsc --noEmit` (raíz y web) → 0 errores · `npm test` → 584/584 (E2E: `test/ola{3,4}E2E.test.ts`). Prohibido build local de `web/`.
-- **No verificado aún:** `docker build`, `test:sql` real (sin PostgreSQL local), SPA contra API real, Semaphore real (todo mockeado).
+- 2026-12-01: `tsc --noEmit` + `build` + `build:mcp` → 0 errores · `npm test` → **636/636** (incl. `releaseCatalog`, `releasePlanner`, `skipperPipeline`, `apiM2m`, `mcpServer`). Prohibido build local de `web/`.
+- **REQ-2026-020 (TERMINADA):** `org/release_catalog.yaml` + `releaseCatalog.ts` + `releasePlanner.ts` (modos `test`/`long_test`/`production`, backup preventivo obligatorio), Skipper multi-etapa fail-fast + `processNow()`, API M2M `/api/m2m/v1/*` (`XROSTER_M2M_TOKEN` fail-closed 503), MCP zero-deps `mcp/` (`dist-mcp/cli.js`, 7 tools) y 4 playbooks en `xAnsible/deploy/`.
 ## 6. Compromiso de completitud
-- [x] Olas 1 a 4 (REQ-2026-014..017): roadmap de código de xRoster v2 cerrado.
-- [ ] Ola 4 en producción: token de usuario `skipper` (solo Proyecto 1) en `../.env.roster`; probar dry-run antes de `SKIPPER_DRY_RUN=false`.
-- [ ] La confirmación espera el deploy (≤5 min): subir `proxy_read_timeout` (hoy 30 s) o se verá 504 aunque siga. Un reinicio a mitad de
-  deploy deja la orden `in_progress` con el id de tarea en el timeline (revisar en Semaphore).
-- [ ] Ejecutar `npm run test:sql` contra PostgreSQL efímero (incluye `test/sql/orgV2.test.ts`) y `docker build`.
-- [ ] Ola 3 en producción: definir `CERVERUS_TLS_HOST` / `CERVERUS_INTERNAL_CHECK_URL` y `GRANT SELECT` RO sobre `incident_tickets`.
-- [ ] **Antes de desplegar:** `BUDGET_*_TOKENS` reales en `../.env.roster` (sin política, Gemini/Claude se niegan salvo P0/humano).
-- [ ] T-01 en `xBackend` (forward firmado 3 s, fuera de este repo) · crear rol `xroster_user`/BD `xrosterdb` y rol RO de `PG_XSERVER_RO_URL` ·
-  validar nombres reales de unidades systemd (xmanager/multicast/streamer) en una cabecera.
+- [x] Olas 1-4 (`REQ-2026-014..017`) y Skipper Universal + MCP (`REQ-2026-020`): código completo y verificado.
+- [ ] Producción: dar de alta 4 playbooks `xAnsible/deploy/` en Semaphore y cargar `SEMAPHORE_TEMPLATE_*` + `XROSTER_M2M_TOKEN` + `SEMAPHORE_API_TOKEN` en `../.env.roster` (probar dry-run antes de `SKIPPER_DRY_RUN=false`).
+- [ ] Subir `proxy_read_timeout` Nginx (hoy 30 s) para deploys largos; correr `npm run test:sql` (PG efímero) y `docker build`.
+- [ ] Producción Ola 3/2: `CERVERUS_TLS_HOST`, `CERVERUS_INTERNAL_CHECK_URL`, `BUDGET_*_TOKENS`, rol `xroster_user`/BD `xrosterdb` y rol RO.
 - Regla: este archivo ≤150 líneas; consolidar en vez de acumular.

@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "mcp",
+    "outDir": "dist-mcp",
+    "noEmit": false
+  },
+  "include": ["mcp/**/*.ts"]
+}

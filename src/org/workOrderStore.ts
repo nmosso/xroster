@@ -82,8 +82,8 @@ export interface WorkOrderStore {
     /** Timeline en orden cronológico. */
     listEvents(workOrderId: string): Promise<WorkOrderEvent[]>;
     appendEvent(event: NewWorkOrderEvent, now: Date): Promise<WorkOrderEvent>;
-    /** Reclama la orden `open` más prioritaria/antigua del agente (SKIP LOCKED); null si no hay o la tomó otro worker. */
-    claimNext(agentId: string, now: Date): Promise<WorkOrder | null>;
+    /** Reclama la orden `open` más prioritaria/antigua del agente (SKIP LOCKED), o solo la indicada por `code`; null si no hay o la tomó otro worker. */
+    claimNext(agentId: string, now: Date, code?: string): Promise<WorkOrder | null>;
     /** Reasigna validando hop_count < max_hops y que no esté cerrada; registra `handoff`. */
     handoff(code: string, actorId: string, toAgent: string, details: JsonObject, now: Date): Promise<HandoffResult>;
     /** Compare-and-set: aplica el cambio solo si el estado actual está en `from`; registra el evento. */
@@ -152,9 +152,9 @@ export class MemoryWorkOrderStore implements WorkOrderStore {
         return this.push(e, now);
     }
 
-    async claimNext(agentId: string, now: Date): Promise<WorkOrder | null> {
+    async claimNext(agentId: string, now: Date, code?: string): Promise<WorkOrder | null> {
         const next = [...this.orders.values()]
-            .filter((o) => o.assigned_to === agentId && o.status === 'open')
+            .filter((o) => o.assigned_to === agentId && o.status === 'open' && (code === undefined || o.code === code))
             .sort((a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || a.created_at.getTime() - b.created_at.getTime() || cmp(a.id, b.id))[0];
         if (!next) return null;
         next.status = 'in_progress';
@@ -288,12 +288,12 @@ export class PgWorkOrderStore implements WorkOrderStore {
         });
     }
 
-    async claimNext(agentId: string, now: Date): Promise<WorkOrder | null> {
+    async claimNext(agentId: string, now: Date, code?: string): Promise<WorkOrder | null> {
         return this.tx(async (c) => {
             const { rows } = await c.query<Record<string, unknown>>(
                 `WITH next AS (
                     SELECT id FROM public.work_orders
-                     WHERE assigned_to = $1 AND status = 'open'
+                     WHERE assigned_to = $1 AND status = 'open' AND ($3::text IS NULL OR code = $3)
                      ORDER BY priority, created_at, id
                      LIMIT 1
                      FOR UPDATE SKIP LOCKED
@@ -303,7 +303,7 @@ export class PgWorkOrderStore implements WorkOrderStore {
                    FROM next
                   WHERE w.id = next.id
               RETURNING ${WO_COLS.split(', ').map((col) => `w.${col}`).join(', ')}`,
-                [agentId, now]
+                [agentId, now, code ?? null]
             );
             if (!rows[0]) return null;
             const wo = toOrder(rows[0]);

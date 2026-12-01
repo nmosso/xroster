@@ -6,6 +6,7 @@ import { errorMessage, silentLogger, type Logger } from '../core/logger';
 import { neutralize } from '../core/text';
 import type { OrgCore } from '../org/core';
 import type { RiskApproval, SecurityVerdict } from '../org/riskApprovalStore';
+import { DB_BACKUP_PROJECT_ID, findProject, templatesOf, type ReleaseCatalog } from '../org/releaseCatalog';
 import type { PrecheckResult, RoutineRunOutcome, RoutineScheduler } from '../org/routineScheduler';
 import type { ToolAuditOutcome } from '../org/toolRegistry';
 import { isRoleId, type Priority, type RoleId } from '../org/types';
@@ -96,6 +97,8 @@ export interface CerverusOptions {
     core: Pick<OrgCore, 'org' | 'registry' | 'workOrders' | 'riskGate' | 'stores'>;
     store: Pick<RosterStore, 'getFlag' | 'setFlag' | 'listAudit'>;
     probes: SecurityProbes;
+    /** Catálogo de releases: sin él, todo pipeline se veta (fail-closed). */
+    catalog?: ReleaseCatalog;
     /** Hook de WebAuth: 401/429 de login en la ventana. */
     authFailures: (windowMs: number) => AuthFailureCounts;
     /** Envío al War Room vía Jarvis (Messenger con guardrail de destino). */
@@ -169,10 +172,34 @@ export class Cerverus {
             else if (t.kind === 'network') notes.push(`cambio de red/firewall (${t.name}): verificar acceso de gestión antes y después`);
             else if (t.fleet) notes.push(`despliegue sobre flota completa (${t.name})`);
         }
+        if (a.tool_id.startsWith('deploy.') && a.action_payload['steps'] !== undefined) this.reviewSteps(a.action_payload['steps'], a.tool_id === 'deploy.execute', veto, notes);
         if (!a.work_order_id) notes.push('solicitud sin work_order vinculada');
 
         const findings = [...new Set([...veto, ...notes])];
         return { verdict: veto.length > 0 ? 'VETO_REQUIRES_HUMAN_OVERRIDE' : notes.length > 0 ? 'PASS_WITH_NOTES' : 'PASS', findings };
+    }
+
+    /** Pipeline (REQ-2026-020): cada paso debe ser del catálogo y todo cambio sobre xserverdb va precedido por su backup. */
+    private reviewSteps(steps: unknown, deploying: boolean, veto: string[], notes: string[]): void {
+        if (!Array.isArray(steps) || steps.length === 0) {
+            veto.push('pipeline sin pasos válidos');
+            return;
+        }
+        let backedUp = false;
+        for (const raw of steps as unknown[]) {
+            const step = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
+            const project = this.o.catalog ? findProject(this.o.catalog, String(step['project_id'])) : undefined;
+            const templateId = step['template_id'];
+            if (!project || typeof templateId !== 'number' || !templatesOf(project).includes(templateId)) {
+                veto.push(`paso fuera del catálogo de releases: ${oneLine(String(step['project_id'] ?? 'sin dato'), 60)}`);
+                continue;
+            }
+            if (project.id === DB_BACKUP_PROJECT_ID) backedUp = true;
+            else if (deploying && project.requiresDbBackup && !backedUp) veto.push(`${project.id} sin backup preventivo previo`);
+            const t = APPROVED_TEMPLATES[templateId];
+            if (t?.kind === 'network') notes.push(`cambio de red/firewall (${t.name}): verificar acceso de gestión antes y después`);
+            else if (project.supportsTenantLimit && step['limit'] === null) notes.push(`despliegue sobre flota completa (${project.name})`);
+        }
     }
 
     // ---------------- auth-and-l2-sentinel (RF-04) ----------------

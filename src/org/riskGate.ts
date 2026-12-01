@@ -56,7 +56,7 @@ export type RiskExecuteResult =
 export interface HumanDecision {
     /** Identificador del operador humano (nunca un funcionario digital). */
     decidedBy: string;
-    channel: 'whatsapp' | 'cpanel';
+    channel: 'whatsapp' | 'cpanel' | 'm2m';
     /** Requerido para confirmar sobre un VETO de Cerverus. */
     overrideVeto?: boolean;
 }
