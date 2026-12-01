@@ -15,7 +15,7 @@ projects:
     template_env: "SEMAPHORE_TEMPLATE_BACKUP_XSERVERSQL"
     requires_db_backup: false
     supports_tenant_limit: false
-    modes: [test, production]
+    modes: [production]
 
   - id: xserversql
     name: "1: xServerSQL"
@@ -26,7 +26,7 @@ projects:
     template_env: "SEMAPHORE_TEMPLATE_XSERVERSQL"
     requires_db_backup: true
     supports_tenant_limit: false
-    modes: [test, production]
+    modes: [production]
 
   - id: xbackend
     name: "Deploy xBackend"
@@ -38,7 +38,7 @@ projects:
     requires_db_backup: true
     supports_tenant_limit: false
     smoke_test_url: "http://100.64.0.42:4880/debug/info"
-    modes: [test, production]
+    modes: [production]
 
   - id: xclientsql
     name: "xClientSQL"
@@ -51,7 +51,7 @@ projects:
     production_template_env: "SEMAPHORE_TEMPLATE_XCLIENTSQL_ALL"
     requires_db_backup: false
     supports_tenant_limit: true
-    modes: [test, long_test, production]
+    modes: [production]
 
   - id: xmanager
     name: "xManager"
@@ -64,7 +64,7 @@ projects:
     production_template_env: "SEMAPHORE_TEMPLATE_XMANAGER_ALL"
     requires_db_backup: false
     supports_tenant_limit: true
-    modes: [test, long_test, production]
+    modes: [production]
 
   - id: cpanel-admin
     name: "Build & Deploy cpanel-admin (Remoto)"
@@ -75,7 +75,7 @@ projects:
     template_env: "SEMAPHORE_TEMPLATE_CPANEL_ADMIN"
     requires_db_backup: false
     supports_tenant_limit: false
-    modes: [test, production]
+    modes: [production]
 
   - id: cpanel-client
     name: "Build & Deploy cpanel-client (Remoto)"
@@ -97,4 +97,4 @@ projects:
     template_env: "SEMAPHORE_TEMPLATE_PROXMOX_IPTABLES"
     requires_db_backup: false
     supports_tenant_limit: true
-    modes: [test, long_test, production]
+    modes: [production]

@@ -25,7 +25,7 @@ const SOURCE = readFileSync(join(__dirname, '..', 'org', 'release_catalog.yaml')
 const CATALOG = parseReleaseCatalog(SOURCE, {
     SEMAPHORE_TEMPLATE_BACKUP_XSERVERSQL: '16', SEMAPHORE_TEMPLATE_XBACKEND: '17', SEMAPHORE_TEMPLATE_CPANEL_ADMIN: '18', SEMAPHORE_TEMPLATE_CPANEL_CLIENT: '19'
 });
-const FULL = { mode: 'test', targets: ['xserversql', 'xbackend', 'cpanel-admin'], rollback_plan: ROLLBACK, git_branch: 'devel' };
+const FULL = { mode: 'production', targets: ['xserversql', 'xbackend', 'cpanel-admin'], rollback_plan: ROLLBACK, git_branch: 'devel' };
 
 async function setup(o: { dryRun?: boolean; allowed?: number[]; catalog?: typeof CATALOG | null; taskTimeoutMs?: number } = {}) {
     const clock = fixedClock('2026-12-01T12:00:00Z');
@@ -102,7 +102,7 @@ test('createPipelineOrder: persiste pasos, alcance y solicitante; texto neutrali
     const t = await setup();
     const wo = await t.order({ message: `Ventana ${FORBIDDEN}`, previous_ref: 'v2.0' });
     assert.deepEqual([wo.assigned_to, wo.status, wo.payload['mode'], wo.payload['project_id'], wo.payload['channel'], wo.payload['requested_by'], wo.payload['template_id']],
-        ['skipper', 'open', 'test', 1, 'm2m', 'ide:test', undefined]);
+        ['skipper', 'open', 'production', 1, 'm2m', 'ide:test', undefined]);
     assert.deepEqual((wo.payload['steps'] as { template_id: number }[]).map((s) => s.template_id), [16, 14, 17, 18]);
     assert.doesNotMatch(JSON.stringify(wo), new RegExp(FORBIDDEN, 'i'));
 });
@@ -232,13 +232,13 @@ test('whitelist dinámica: el cliente solo dispara templates aprobados habilitad
 
 // ---------------- Ejecución ----------------
 
-test('pipeline OK: pasos en orden con su limit y rama, step_results por etapa, smoke y cierre', async () => {
+test('pipeline OK: pasos en orden con su rama, step_results por etapa, smoke y cierre', async () => {
     const t = await setup();
-    const { wo, rk } = await t.proposed({ targets: ['xmanager', 'xbackend', 'xclientsql'], tenants: ['109'] });
+    const { wo, rk } = await t.proposed({ targets: ['xmanager', 'xbackend', 'xclientsql'] });
     const r = await t.confirm(rk.code);
     assert.equal(r.outcome, 'executed', r.result);
     assert.deepEqual(t.http.posts.map((p) => [p['template_id'], p['limit'], p['git_branch']]), [
-        [16, undefined, 'devel'], [17, undefined, 'devel'], [9, 'server109', 'devel'], [13, 'server109', 'devel']
+        [16, undefined, 'devel'], [17, undefined, 'devel'], [11, undefined, 'devel'], [10, undefined, 'devel']
     ]);
     assert.match(String(t.http.posts[1]!['message']), new RegExp(`${wo.code}.*${rk.code}.*2/4.*xbackend`));
     const { order } = await t.detail(wo.code);
@@ -250,7 +250,7 @@ test('pipeline OK: pasos en orden con su limit y rama, step_results por etapa, s
     assert.deepEqual((await t.steps(wo.code)).map((s) => s['project_id']), ['backup_xserversql', 'xbackend', 'xclientsql', 'xmanager']);
     const f = await t.flag();
     assert.deepEqual([f?.work_order, f?.dryRun, f?.kind], [wo.code, false, 'deploy']);
-    assert.match(String(f?.template_name), /test.*4 etapas/);
+    assert.match(String(f?.template_name), /production.*4 etapas/);
     assert.equal(t.sent.some((m) => /P0/.test(m)), false);
 });
 
@@ -286,14 +286,14 @@ test('§7.3.1 falla el backup (paso 1): 0 pasos siguientes, P0, blocked con evid
 test('§7.3.1 falla un paso intermedio: se detiene y propone rollback HIGH inverso, solo de lo disparado y sin SQL ni backup', async () => {
     const t = await setup();
     t.http.fail.set(18, 'error');
-    const { wo, rk } = await t.proposed({ previous_ref: 'v2.0', targets: ['xserversql', 'xbackend', 'cpanel-admin', 'xmanager'], tenants: ['109'] });
+    const { wo, rk } = await t.proposed({ previous_ref: 'v2.0', targets: ['xserversql', 'xbackend', 'cpanel-admin', 'xmanager'] });
     assert.equal((await t.confirm(rk.code)).outcome, 'failed');
-    assert.deepEqual(templates(t.http.posts), [16, 14, 17, 13, 18]);
+    assert.deepEqual(templates(t.http.posts), [16, 14, 17, 10, 18]);
     assert.equal((await t.detail(wo.code)).order.status, 'blocked');
     const rb = (await t.rollbackOf(wo))!;
     assert.deepEqual([rb.risk_level, rb.status, rb.security_review?.reviewer], ['HIGH', 'pending', 'cerverus']);
     assert.notEqual(rb.security_review?.verdict, 'VETO_REQUIRES_HUMAN_OVERRIDE', JSON.stringify(rb.security_review));
-    assert.deepEqual((rb.action_payload['steps'] as { project_id: string; limit: string | null }[]).map((s) => [s.project_id, s.limit]), [['cpanel-admin', null], ['xmanager', 'server109'], ['xbackend', null]]);
+    assert.deepEqual((rb.action_payload['steps'] as { project_id: string; limit: string | null }[]).map((s) => [s.project_id, s.limit]), [['cpanel-admin', null], ['xmanager', null], ['xbackend', null]]);
     assert.deepEqual([rb.action_payload['git_branch'], rb.action_payload['manual_steps'], rb.action_payload['failed_task_id']], ['v2.0', ['xserversql'], 505]);
     assert.ok(t.sent.some((m) => /P0/.test(m) && /xserversql.*manual/.test(m)));
 
@@ -301,7 +301,7 @@ test('§7.3.1 falla un paso intermedio: se detiene y propone rollback HIGH inver
     t.http.fail.clear();
     // La tarea fallida 505 ya no existe en este doble: se consulta como terminada.
     assert.equal((await t.confirm(rb.code)).outcome, 'executed');
-    assert.deepEqual(t.http.posts.map((p) => [p['template_id'], p['git_branch']]), [[18, 'v2.0'], [13, 'v2.0'], [17, 'v2.0']]);
+    assert.deepEqual(t.http.posts.map((p) => [p['template_id'], p['git_branch']]), [[18, 'v2.0'], [10, 'v2.0'], [17, 'v2.0']]);
     const { order, events } = await t.detail(wo.code);
     assert.equal(order.status, 'blocked', 'queda pendiente la reversión manual del SQL');
     assert.match(JSON.stringify(events.at(-1)!.details), /xserversql/);

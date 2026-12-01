@@ -341,7 +341,7 @@ export class Skipper {
 
     private async simulatePipeline(kind: Kind, a: RiskApproval, order: WorkOrder, payload: JsonObject): Promise<string> {
         const steps = (payload['steps'] as Record<string, unknown>[]) ?? [];
-        const mode = String(payload['mode'] ?? 'test');
+        const mode = String(payload['mode'] ?? 'production');
         const label = `${mode} (${steps.length} etapas)`;
         const stepResults: StepResult[] = steps.map((s, i) => ({
             order: i + 1, project_id: String(s['project_id'] ?? ''), template_id: Number(s['template_id'] ?? 0),

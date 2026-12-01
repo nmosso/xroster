@@ -125,18 +125,18 @@ test('M2M catalog & plan: muestra templates faltantes y valida reglas por modo',
         const missing = cat.json['missing_templates'] as { project_id: string }[];
         assert.ok(missing.some((m) => m.project_id === 'xbackend'));
 
-        const plan = await bare.call('POST', '/api/m2m/v1/releases/plan', { mode: 'test', targets: ['xbackend'] });
+        const plan = await bare.call('POST', '/api/m2m/v1/releases/plan', { mode: 'production', targets: ['xbackend'] });
         assert.equal(plan.status, 200);
         assert.equal(plan.json['ok'], false);
         assert.deepEqual((plan.json['steps'] as { project_id: string }[]).map((s) => s.project_id), ['backup_xserversql', 'xbackend']);
 
         const blockedCreate = await bare.call('POST', '/api/m2m/v1/releases', {
-            mode: 'test', targets: ['xbackend'], rollback_plan: 'Restaurar dump y revertir commit'
+            mode: 'production', targets: ['xbackend'], rollback_plan: 'Restaurar dump y revertir commit'
         });
         assert.equal(blockedCreate.status, 409);
         assert.equal(blockedCreate.json['error'], 'missing_semaphore_templates');
 
-        const invalid = await bare.call('POST', '/api/m2m/v1/releases/plan', { mode: 'long_test', targets: ['xmanager'], tenants: ['109'] });
+        const invalid = await bare.call('POST', '/api/m2m/v1/releases/plan', { mode: 'test', targets: ['xmanager'], tenants: ['109'] });
         assert.equal(invalid.status, 400);
     } finally {
         await bare.close();
@@ -147,11 +147,11 @@ test('M2M flujo completo: crear release → preflight + Cerverus + RK-xxxx → c
     const srv = await startM2m({ dryRun: true });
     try {
         const created = await srv.call('POST', '/api/m2m/v1/releases', {
-            mode: 'test',
+            mode: 'production',
             targets: ['xserversql', 'xbackend', 'cpanel-admin'],
             git_branch: 'devel',
             rollback_plan: 'Restaurar dump preventivo de xserverdb y revertir commit',
-            message: 'REQ-2026-019 test'
+            message: 'REQ-2026-019 production'
         });
         assert.equal(created.status, 201);
         assert.equal(created.json['status'], 'awaiting_risk_approval');

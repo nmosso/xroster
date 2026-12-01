@@ -13,7 +13,7 @@ export const DB_BACKUP_PROJECT_ID = 'backup_xserversql';
 /** Invariante del REQ: su backup preventivo no puede desactivarse desde el YAML. */
 export const BACKUP_MANDATORY: readonly string[] = ['xserversql', 'xbackend'];
 
-export const RELEASE_MODES = ['test', 'long_test', 'production'] as const;
+export const RELEASE_MODES = ['production'] as const;
 export type ReleaseMode = (typeof RELEASE_MODES)[number];
 
 export interface ReleaseProject {

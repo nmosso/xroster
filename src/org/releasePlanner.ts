@@ -62,16 +62,7 @@ export function buildReleasePlan(catalog: ReleaseCatalog, input: ReleasePlanInpu
     if (!mode) throw new ReleasePlanError('invalid_mode', `mode debe ser ${RELEASE_MODES.join(', ')}`);
     const requested = parseTargets(catalog, mode, input.targets);
     const tenants = parseTenants(input.tenants);
-    const limitable = requested.some((p) => p.supportsTenantLimit);
-    if (mode === 'production') {
-        if (tenants.length > 0) throw new ReleasePlanError('production_forbids_tenants', 'production despliega la flota completa: no admite tenants');
-    } else if (!limitable) {
-        if (tenants.length > 0) throw new ReleasePlanError('tenants_not_applicable', 'ningún target admite --limit por tenant: el alcance pedido no puede respetarse');
-    } else if (mode === 'test' && tenants.length !== 1) {
-        throw new ReleasePlanError('test_requires_single_tenant', 'test exige exactamente 1 tenant');
-    } else if (mode === 'long_test' && tenants.length < 2) {
-        throw new ReleasePlanError('long_test_requires_multiple_tenants', 'long_test exige 2 o más tenants distintos');
-    }
+    if (tenants.length > 0) throw new ReleasePlanError('production_forbids_tenants', 'production despliega la flota completa: no admite tenants');
     const branch = parseRef(input.git_branch, 'invalid_git_branch');
     const ref = parseRef(input.git_ref, 'invalid_git_branch');
     if (branch !== null && ref !== null && branch !== ref) throw new ReleasePlanError('invalid_git_branch', 'git_branch y git_ref no coinciden');

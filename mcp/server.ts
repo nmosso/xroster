@@ -43,14 +43,13 @@ export const MCP_TOOLS: readonly McpToolDef[] = [
     },
     {
         name: 'skipper_plan_release',
-        description: 'Simula y valida el plan multi-etapa de un release (test, long_test o production) sin crear orden ni disparar tareas.',
+        description: 'Simula y valida el plan multi-etapa de un release en producción (único modo habilitado) sin crear orden ni disparar tareas.',
         inputSchema: {
             type: 'object',
             required: ['mode', 'targets'],
             properties: {
-                mode: { type: 'string', enum: ['test', 'long_test', 'production'] },
+                mode: { type: 'string', enum: ['production'] },
                 targets: { type: 'array', items: { type: 'string' }, minItems: 1 },
-                tenants: { type: 'array', items: { type: 'string' } },
                 git_branch: { type: 'string' },
                 previous_ref: { type: 'string' }
             }
@@ -58,14 +57,13 @@ export const MCP_TOOLS: readonly McpToolDef[] = [
     },
     {
         name: 'skipper_create_release',
-        description: 'Crea una work_order de release multi-etapa para Skipper y ejecuta preflight + dictamen Cerverus + solicitud RiskGate HIGH (RK-xxxx) al instante.',
+        description: 'Crea una work_order de release multi-etapa de producción para Skipper y ejecuta preflight + dictamen Cerverus + solicitud RiskGate HIGH (RK-xxxx) al instante.',
         inputSchema: {
             type: 'object',
             required: ['mode', 'targets', 'rollback_plan'],
             properties: {
-                mode: { type: 'string', enum: ['test', 'long_test', 'production'] },
+                mode: { type: 'string', enum: ['production'] },
                 targets: { type: 'array', items: { type: 'string' }, minItems: 1 },
-                tenants: { type: 'array', items: { type: 'string' } },
                 rollback_plan: { type: 'string' },
                 git_branch: { type: 'string' },
                 previous_ref: { type: 'string' },

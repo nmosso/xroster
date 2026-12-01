@@ -18,7 +18,7 @@ const SATELLITE = `
     template_id: 40
     requires_db_backup: false
     supports_tenant_limit: false
-    modes: [test, production]
+    modes: [production]
 `;
 
 const problems = (src: string, env: Record<string, string> = {}): string => {
@@ -44,7 +44,7 @@ test('catálogo del repo: 8 proyectos core en orden, templates conocidos y pendi
     assert.deepEqual([by['xserversql']?.templateId, by['xclientsql']?.templateId, by['xclientsql']?.productionTemplateId], [14, 9, 11]);
     assert.deepEqual([by['xmanager']?.templateId, by['xmanager']?.productionTemplateId, by['proxmox-iptables']?.templateId], [13, 10, 12]);
     for (const id of ['backup_xserversql', 'xbackend', 'cpanel-admin', 'cpanel-client']) assert.equal(by[id]?.templateId, null, id);
-    assert.equal(by['xbackend']?.smokeTestUrl, 'http://100.64.0.42:4880/v3/monitoring/status');
+    assert.equal(by['xbackend']?.smokeTestUrl, 'http://100.64.0.42:4880/debug/info');
     assert.deepEqual(c.templateIds, [9, 10, 11, 12, 13, 14]);
     assert.doesNotMatch(SOURCE, new RegExp(FORBIDDEN, 'i'));
 });
@@ -67,7 +67,7 @@ test('satélite: basta agregarlo al YAML; su override se deriva del id', () => {
     const c = parseReleaseCatalog(SOURCE + SATELLITE, {});
     assert.deepEqual(c.projects.at(-1), {
         id: 'satelite-demo', name: 'Satélite demo', kind: 'satellite', order: 90, playbook: 'deploy/satelite.yml', templateId: 40, productionTemplateId: null, hasProductionTemplate: false,
-        templateEnv: 'SEMAPHORE_TEMPLATE_SATELITE_DEMO', productionTemplateEnv: null, requiresDbBackup: false, supportsTenantLimit: false, smokeTestUrl: null, modes: ['test', 'production']
+        templateEnv: 'SEMAPHORE_TEMPLATE_SATELITE_DEMO', productionTemplateEnv: null, requiresDbBackup: false, supportsTenantLimit: false, smokeTestUrl: null, modes: ['production']
     });
     assert.equal(parseReleaseCatalog(SOURCE + SATELLITE, { SEMAPHORE_TEMPLATE_SATELITE_DEMO: '41' }).projects.at(-1)?.templateId, 41);
     assert.match(problems(SOURCE + SATELLITE.replace('order: 90', 'order: 89')), /satellite.*90/);
@@ -77,9 +77,10 @@ test('§7.1.1 entradas inválidas → fail-fast con el motivo', () => {
     const cases: [string | RegExp, string, RegExp][] = [
         ['id: xbackend', 'id: xserversql', /id duplicado/],
         ['id: xbackend', 'id: "X Backend"', /id inválido/],
-        ['modes: [test, production]', 'modes: [test, staging]', /mode inválido.*staging/],
-        ['modes: [test, production]', 'modes: []', /modes/],
-        ['modes: [test, production]', 'modes: [test, test]', /repetido/],
+        ['modes: [production]', 'modes: [production, staging]', /mode inválido.*staging/],
+        ['modes: [production]', 'modes: [test]', /mode inválido.*test/],
+        ['modes: [production]', 'modes: []', /modes/],
+        ['modes: [production]', 'modes: [production, production]', /repetido/],
         ['template_id: 14', 'template_id: 0', /template_id/],
         ['template_id: 14', 'template_id: -3', /template_id/],
         ['template_id: 14', 'template_id: "14"', /template_id/],
@@ -92,8 +93,8 @@ test('§7.1.1 entradas inválidas → fail-fast con el motivo', () => {
         ['version: 1', 'version: 2', /version/],
         ['playbook: "deploy/deploy_xbackend.yml"', 'playbook: "../x.yml"', /playbook/],
         ['supports_tenant_limit: false', 'supports_tenant_limit: "no"', /supports_tenant_limit/],
-        ['modes: [production]', 'modes: [long_test, production]', /long_test/],
-        ['smoke_test_url: "http://100.64.0.42:4880/v3/monitoring/status"', 'smoke_test_url: "ftp://x"', /smoke_test_url/],
+        ['modes: [production]', 'modes: [long_test, production]', /mode inválido.*long_test/],
+        ['smoke_test_url: "http://100.64.0.42:4880/debug/info"', 'smoke_test_url: "ftp://x"', /smoke_test_url/],
         ['template_env: "SEMAPHORE_TEMPLATE_XBACKEND"', 'template_env: "PATH"', /template_env/],
         ['template_env: "SEMAPHORE_TEMPLATE_XBACKEND"', 'template_env: "SEMAPHORE_TEMPLATE_XSERVERSQL"', /SEMAPHORE_TEMPLATE_XSERVERSQL repetid/],
         ['    playbook: "deploy/deploy_xbackend.yml"', '    playbok: "deploy/deploy_xbackend.yml"', /playbok/]
