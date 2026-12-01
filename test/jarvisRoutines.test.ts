@@ -232,6 +232,7 @@ test('pending-approvals-check: presenta la ficha próxima a vencer una sola vez;
     assert.match(t.sent[0]!, /MEDIUM/);
     assert.match(t.sent[0]!, /Reiniciar streamer en 43/);
     assert.match(t.sent[0]!, /cpanel-roster/);
+    assert.match(t.sent[0]!, /CONFIRMAR \/ CANCELAR <RK-código>/);
     assert.equal((await t.approvals()).status, 'skipped_no_work');
     await t.core.riskGate.execute({ agentId: 'tank', toolId: 'ssh.xworker_action', input: {}, summary: 'otra', analysis: ANALYSIS });
     t.clock.advance(6 * MIN);

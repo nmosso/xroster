@@ -62,7 +62,7 @@ export async function presentApproval(
         `   Origen: ${wo.code} ${oneLine(wo.title, 100)}`
     ];
     if (a.security_review) lines.push(`   Cerverus: ${a.security_review.verdict}`);
-    lines.push('Decidir en cpanel-roster › Work Orders & Risk Gate.');
+    lines.push(`Decidir: CONFIRMAR ${a.code} / CANCELAR ${a.code}, o en cpanel-roster › Work Orders & Risk Gate.`);
     try {
         await ctx.notify(neutralize(lines.join('\n')));
     } catch (err) {

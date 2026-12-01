@@ -6,15 +6,21 @@ import { normalizeCode } from './approvals';
 import type { Messenger } from './evolutionClient';
 import { errorMessage, silentLogger, type Logger } from './logger';
 import { normalizePhone } from './phone';
+import type { RiskGate } from '../org/riskGate';
+import { whatsappDecision } from '../org/riskMessages';
 import type { WebhookPayload } from './webhook';
 
-export type SpecialistName = 'sentinel' | 'tank' | 'shikamaru';
+export type SpecialistName = 'sentinel' | 'tank' | 'shikamaru' | 'axelrod' | 'atlas' | 'cerverus' | 'skipper';
 
 export const SIGNATURES: Record<SpecialistName | 'jarvis', string> = {
     jarvis: '🤖 *Jarvis*',
     sentinel: '🛡️ *Sentinel*',
     tank: '🔧 *Tank*',
-    shikamaru: '🧠 *Shikamaru*'
+    shikamaru: '🧠 *Shikamaru*',
+    axelrod: '📊 *Axelrod*',
+    atlas: '📋 *Atlas*',
+    cerverus: '🔒 *Cerverus*',
+    skipper: '🚀 *Skipper*'
 };
 
 export interface AgentRequest {
@@ -42,7 +48,7 @@ export type Command =
     | { type: 'resume' }
     | { type: 'help' }
     | { type: 'silence'; target: string; minutes: number }
-    | { type: 'confirm'; code: string }
+    | { type: 'confirm'; code: string; override?: true }
     | { type: 'cancel'; code: string }
     | { type: 'invalid'; usage: string };
 
@@ -76,9 +82,10 @@ export function parseCommand(text: string): Command | null {
         }
         case 'CONFIRMAR':
         case 'CANCELAR': {
-            const verb = head === 'CONFIRMAR' ? 'confirm' : 'cancel';
-            if (!args[0]) return { type: 'invalid', usage: `Uso: ${head} <código> (ej. ${head} TK-482)` };
-            return { type: verb, code: args[0].toUpperCase() };
+            if (!args[0]) return { type: 'invalid', usage: `Uso: ${head} <código> (ej. ${head} TK-482 o ${head} RK-1234)` };
+            const code = args[0].toUpperCase();
+            if (head === 'CANCELAR') return { type: 'cancel', code };
+            return { type: 'confirm', code, ...(args[1]?.toUpperCase() === 'OVERRIDE' ? { override: true as const } : {}) };
         }
         default:
             return null;
@@ -87,7 +94,9 @@ export function parseCommand(text: string): Command | null {
 
 // ---------------- Router de intenciones (RF-05) ----------------
 
-const MENTION = /(^|[\s,;:¡¿(])@?(tank|sentinel|shikamaru)\b[\s,:;.!?]*/i;
+const MENTION = /(^|[\s,;:¡¿(])@?(tank|sentinel|shikamaru|axelrod|atlas|cerverus|skipper)\b[\s,:;.!?]*/i;
+const CLASSIFIED = /\b(sentinel|tank|shikamaru|axelrod|atlas|cerverus|skipper)\b/i;
+const RISK_CODE = /^RK-\d{4,6}$/;
 const SENTINEL_HINT = /\b(ca[ií]d[oa]s?|down|alertas?|qos)\b/i;
 
 export function detectMention(text: string): { agent: SpecialistName; rest: string } | null {
@@ -103,6 +112,10 @@ const CLASSIFIER_SYSTEM = [
     'sentinel = estado/alertas/caídas/calidad de servicio;',
     'tank = infraestructura, servidores, hardware, VMs, SSH, IRD, reinicios;',
     'shikamaru = planificación, specs, arquitectura, documentación, borradores;',
+    'axelrod = presupuesto, cuotas y consumo de IA;',
+    'atlas = órdenes de trabajo, pendientes, SLA, backlog;',
+    'cerverus = seguridad, accesos fallidos, auditoría, postura;',
+    'skipper = releases, despliegues, Semaphore;',
     'ninguno = saludo u otra cosa. Respondé solo la palabra.'
 ].join(' ');
 
@@ -111,9 +124,11 @@ const HELP_TEXT = [
     '• STATUS — estado general y cuotas IA (5h/24h)',
     '• PAUSAR / REANUDAR — pausa/reanuda alertas proactivas',
     '• SILENCIAR <tenant|all> <minutos>',
-    '• CONFIRMAR <código> / CANCELAR <código> — acciones L1',
+    '• CONFIRMAR <código> / CANCELAR <código> — acciones L1 (TK-/SH-) y Risk Gate (RK-)',
+    '• CONFIRMAR RK-XXXX OVERRIDE — anula un veto de Cerverus',
     '• AYUDA',
-    'Agentes: @Tank (infra/hardware), @Sentinel (QoS/caídas), @Shikamaru (planificación SDD).'
+    'Agentes: @Tank (infra/hardware), @Sentinel (QoS/caídas), @Shikamaru (planificación SDD), @Axelrod (presupuesto IA), @Atlas (órdenes de trabajo), @Cerverus (seguridad), @Skipper (releases).',
+    'Release: @Skipper deploy <template_id> <motivo y plan de rollback>'
 ].join('\n');
 
 const PLAN_LABEL: Record<ProviderName, string> = { gemini: 'Gemini', claude: 'Claude Code' };
@@ -141,6 +156,8 @@ export interface JarvisDeps {
     router: ProviderRouter;
     agents: Record<SpecialistName, SpecialistAgent>;
     sentinelControl: SentinelControl;
+    /** Decisiones RK- desde el War Room; sin él, los códigos RK- no se admiten. */
+    riskGate?: Pick<RiskGate, 'confirm' | 'cancel'>;
     clock?: () => Date;
     logger?: Logger;
 }
@@ -216,7 +233,7 @@ export class Jarvis {
 
     private async dispatch(p: WebhookPayload, sender: string): Promise<Dispatch> {
         const cmd = parseCommand(p.text);
-        if (cmd) return { agent: 'jarvis', reply: await this.runCommand(cmd), meta: { command: cmd.type } };
+        if (cmd) return { agent: 'jarvis', reply: await this.runCommand(cmd, sender), meta: { command: cmd.type } };
 
         const mention = detectMention(p.text);
         let target: SpecialistName | null = mention?.agent ?? null;
@@ -230,7 +247,7 @@ export class Jarvis {
             route = 'llm';
         }
         if (!target) {
-            return { agent: 'jarvis', reply: `${SIGNATURES.jarvis}\nNo identifiqué a qué agente va dirigido. Mencioná @Tank, @Sentinel o @Shikamaru, o escribí AYUDA.`, meta: { route } };
+            return { agent: 'jarvis', reply: `${SIGNATURES.jarvis}\nNo identifiqué a qué agente va dirigido. Mencioná @Tank, @Sentinel, @Shikamaru, @Axelrod, @Atlas, @Cerverus o @Skipper, o escribí AYUDA.`, meta: { route } };
         }
         const body = await this.d.agents[target].handle({ text: mention?.rest ?? p.text.trim(), senderPhone: sender, messageId: p.message_id });
         return { agent: target, reply: `${SIGNATURES[target]}\n${body}`, meta: { route } };
@@ -242,11 +259,21 @@ export class Jarvis {
             agent: 'jarvis', taskType: 'route', system: CLASSIFIER_SYSTEM, prompt: p.text.slice(0, 1000), maxOutputTokens: 10,
             metadata: { message_id: p.message_id }
         });
-        const word = /\b(sentinel|tank|shikamaru)\b/i.exec(res.text)?.[1]?.toLowerCase();
+        const word = CLASSIFIED.exec(res.text)?.[1]?.toLowerCase();
         return (word as SpecialistName | undefined) ?? null;
     }
 
-    private async runCommand(cmd: Command): Promise<string> {
+    /** RK- → RiskGate (decide el humano que escribe); null si el código no es del Risk Gate o no está conectado. */
+    private async decideRisk(cmd: Extract<Command, { type: 'confirm' | 'cancel' }>, sender: string): Promise<string | null> {
+        const gate = this.d.riskGate;
+        if (!gate || !RISK_CODE.test(cmd.code)) return null;
+        const human = { decidedBy: sender, channel: 'whatsapp' as const };
+        const r = cmd.type === 'confirm' ? await gate.confirm(cmd.code, { ...human, overrideVeto: cmd.override === true }) : await gate.cancel(cmd.code, human);
+        this.logger.info('war room: risk gate', { code: cmd.code, action: cmd.type, outcome: r.outcome });
+        return whatsappDecision(r, cmd.type);
+    }
+
+    private async runCommand(cmd: Command, sender: string): Promise<string> {
         const s = this.d.store;
         switch (cmd.type) {
             case 'help':
@@ -262,9 +289,9 @@ export class Jarvis {
             case 'silence':
                 return `${SIGNATURES.jarvis}\n${await this.d.sentinelControl.silence(cmd.target, cmd.minutes)}`;
             case 'confirm':
-                return `${SIGNATURES.jarvis}\n${await this.d.approvals.confirm(cmd.code)}`;
+                return `${SIGNATURES.jarvis}\n${(await this.decideRisk(cmd, sender)) ?? (await this.d.approvals.confirm(cmd.code))}`;
             case 'cancel':
-                return `${SIGNATURES.jarvis}\n${await this.d.approvals.cancel(normalizeCode(cmd.code) ?? cmd.code)}`;
+                return `${SIGNATURES.jarvis}\n${(await this.decideRisk(cmd, sender)) ?? (await this.d.approvals.cancel(normalizeCode(cmd.code) ?? cmd.code))}`;
             case 'status':
                 return this.statusReport();
         }

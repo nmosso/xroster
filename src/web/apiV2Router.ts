@@ -5,9 +5,10 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { clampLimit } from '../db/store';
 import { SIGNATURES } from '../core/jarvis';
 import { errorMessage, silentLogger, type Logger } from '../core/logger';
-import { neutralize, truncate } from '../core/text';
 import type { OrgCore } from '../org/core';
-import type { RiskDecisionOutcome, RiskDecisionResult } from '../org/riskGate';
+import { DEFAULT_RELEASE_SCOPE, InvalidReleaseError, createReleaseOrder, type ReleaseScope } from '../org/releaseOrders';
+import type { RiskDecisionOutcome } from '../org/riskGate';
+import { decisionMessage } from '../org/riskMessages';
 import type { StaffBudgetPatch } from '../org/staffStore';
 import { PROVIDERS, isPriority, isRoleId, type ProviderName } from '../org/types';
 import { isWorkOrderStatus } from '../org/workOrderStore';
@@ -19,6 +20,8 @@ export interface ApiV2Deps {
     core: OrgCore;
     /** Aviso al War Room (EvolutionClient con guardrail de destino). */
     notify: (text: string) => Promise<void>;
+    /** Alcance de releases; por defecto, el inventario aprobado de Semaphore. */
+    releases?: ReleaseScope;
     clock?: () => Date;
     logger?: Logger;
     maxBodyBytes?: number;
@@ -30,7 +33,6 @@ const RECENT_ALERTS = 20;
 /** CHECK de budget_policies.emergency_reserve_pct (sql/002); el mínimo lo fija la reserva del organigrama. */
 const MAX_RESERVE_PCT = 50;
 const MAX_SHARE_PCT = 80;
-const MAX_RESULT_CHARS = 600;
 
 /** Decisiones que no resolvieron la aprobación → error HTTP. */
 const DECISION_ERRORS: Partial<Record<RiskDecisionOutcome, [status: number, code: string]>> = {
@@ -177,6 +179,20 @@ export function createApiV2Router(d: ApiV2Deps): (req: IncomingMessage, res: Ser
         sendJson(res, 200, { work_order: detail.order, events: detail.events });
     });
 
+    on('POST', /^\/api\/v2\/releases$/, async ({ req, res, session }) => {
+        const b = await body(req);
+        try {
+            const wo = await createReleaseOrder(core.workOrders, d.releases ?? DEFAULT_RELEASE_SCOPE, { requestedBy: session.user, channel: 'cpanel' }, {
+                template_id: b['template_id'], rollback_plan: b['rollback_plan'], title: b['title'], smoke_test_url: b['smoke_test_url'], message: b['message']
+            });
+            logger.info('cpanel-roster: release solicitado', { code: wo.code, template_id: wo.payload['template_id'], user: session.user });
+            sendJson(res, 201, { work_order: wo });
+        } catch (err) {
+            if (err instanceof InvalidReleaseError) throw new HttpError(400, `invalid_${err.field}`);
+            throw err;
+        }
+    });
+
     on('GET', /^\/api\/v2\/routines$/, async ({ res, url }) => {
         const agentId = optionalAgent(url, 'agentId');
         const limit = clampLimit(intParam(url.searchParams.get('limit'), 50));
@@ -289,11 +305,3 @@ export function createApiV2Router(d: ApiV2Deps): (req: IncomingMessage, res: Ser
     };
 }
 
-function decisionMessage(r: RiskDecisionResult, vetoed: boolean): string {
-    const what = r.approval ? `${r.approval.agent_id} → ${r.approval.tool_id}` : r.code;
-    const veto = vetoed ? ' · veto de Cerverus superado por Dirección' : '';
-    const result = r.result ? `\n${truncate(neutralize(r.result), MAX_RESULT_CHARS)}` : '';
-    if (r.outcome === 'executed') return `✅ Ejecutada: ${what}${veto}${result}`;
-    if (r.outcome === 'failed') return `❌ Falló: ${what}${veto}${result}`;
-    return `🚫 Cancelada: ${what}`;
-}

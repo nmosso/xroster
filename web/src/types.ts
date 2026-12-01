@@ -6,7 +6,9 @@ export interface AgentInfo {
     name: string;
     role: string;
     phase: 'F1' | 'F2' | 'F3';
+    level: 'N1' | 'N2' | 'N3';
     active: boolean;
+    status: StaffStatus;
 }
 
 export interface ProviderUsage {
@@ -365,6 +367,14 @@ export interface WorkOrdersResponse {
 export interface WorkOrderDetail {
     work_order: WorkOrder;
     events: WorkOrderEvent[];
+}
+
+export interface ReleaseInput {
+    template_id: number;
+    rollback_plan: string;
+    title?: string;
+    smoke_test_url?: string;
+    message?: string;
 }
 
 export type RiskApprovalStatus = 'pending' | 'confirmed' | 'cancelled' | 'expired' | 'failed';

@@ -4,18 +4,20 @@ import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { createServer } from '../src/server';
-import { createApiRouter, AGENT_ROSTER, type ApiDeps } from '../src/web/apiRouter';
+import { createApiRouter, AGENT_ROSTER, type AgentInfo, type ApiDeps } from '../src/web/apiRouter';
 import { WebAuth, SESSION_COOKIE } from '../src/web/auth';
 import { MemoryRosterStore } from '../src/db/memoryStore';
 import { FLAG_PAUSED, FLAG_SILENCED_ALL_UNTIL, tenantSilenceFlag, type AlertStateRow } from '../src/db/store';
 import { ApprovalManager } from '../src/core/approvals';
 import { Sentinel } from '../src/agents/sentinel';
+import { createOrgCore } from '../src/org/core';
 import type { WebConfig } from '../src/config';
 import { fixedClock } from './helpers';
 
 const PASSWORD = 'S3cret-pass!';
 const WEB: WebConfig = { user: 'admin', password: PASSWORD, sessionSecret: 'k'.repeat(64), cookieSecure: false };
 const MIN = 60_000;
+const EIGHT = ['Jarvis', 'Atlas', 'Axelrod', 'Shikamaru', 'Cerverus', 'Sentinel', 'Tank', 'Skipper'];
 const servers: Server[] = [];
 after(async () => { await Promise.all(servers.map((s) => new Promise<void>((r) => s.close(() => r())))); });
 
@@ -174,7 +176,7 @@ test('ruta /api desconocida -> 404; método no permitido -> 405', async () => {
 
 // ---------------- Overview / control ----------------
 
-test('GET /api/overview: salud, flags, roster de 7 agentes, conteos y cuotas 5h/24h', async () => {
+test('GET /api/overview: salud, flags, roster de 8 funcionarios, conteos y cuotas 5h/24h', async () => {
     const h = await harness();
     const cookie = await login(h);
     const now = h.clock.clock();
@@ -198,15 +200,40 @@ test('GET /api/overview: salud, flags, roster de 7 agentes, conteos y cuotas 5h/
     assert.deepEqual(body.health, { xrosterdb: 'up', redis: 'up', evolution: 'up' });
     assert.equal(body.paused, true);
     assert.equal(body.sentinel_silenced_all_until, new Date(now.getTime() + 30 * MIN).toISOString());
-    assert.equal(body.agents.length, 7);
-    assert.deepEqual(body.agents.filter((a) => a.active).map((a) => a.name), ['Jarvis', 'Sentinel', 'Tank', 'Shikamaru']);
-    assert.deepEqual(body.agents.filter((a) => !a.active).map((a) => `${a.name}:${a.phase}`), ['Axelrod:F2', 'Atlas:F2', 'Skipper:F3']);
-    assert.equal(AGENT_ROSTER.length, 7);
+    assert.deepEqual(body.agents.filter((a) => a.active).map((a) => a.name), EIGHT);
+    assert.equal(AGENT_ROSTER.length, 8);
     assert.equal(body.alerts_active, 1);
     assert.equal(body.approvals_pending, 1);
     assert.equal(body.pending_approvals.length, 1);
     assert.deepEqual(body.quotas.last5h, []);
     assert.deepEqual(body.quotas.last24h.map((u) => `${u.provider}:${u.requests}`), ['gemini:1']);
+});
+
+test('overview con orgCore: los 8 funcionarios reflejan staff_profiles (estado, nivel y rol)', async () => {
+    const core = createOrgCore({ store: new MemoryRosterStore() });
+    await core.syncStaff();
+    const h = await harness({ orgCore: core });
+    const cookie = await login(h);
+    const agents = async () => (await json<{ agents: AgentInfo[] }>(await api(h, cookie, '/api/overview'))).agents;
+    const all = await agents();
+    assert.deepEqual(all.map((a) => a.name), EIGHT);
+    assert.deepEqual(all, AGENT_ROSTER, 'el respaldo estático no debe divergir de org/');
+    assert.deepEqual(all.map((a) => a.level), ['N1', 'N2', 'N2', 'N2', 'N2', 'N3', 'N3', 'N3']);
+    assert.ok(all.every((a) => a.active && a.status === 'active' && ['F1', 'F2', 'F3'].includes(a.phase)));
+    assert.equal(all[4]!.role, 'CISO / Oficial de Seguridad');
+    await core.stores.staff.setStatus('tank', 'paused');
+    await core.stores.staff.setStatus('skipper', 'throttled');
+    assert.deepEqual((await agents()).filter((a) => !a.active).map((a) => [a.name, a.status]), [['Tank', 'paused'], ['Skipper', 'throttled']]);
+});
+
+test('L3 overview: staff_profiles caído -> 200 con el roster declarado y xrosterdb down', async () => {
+    const core = createOrgCore({ store: new MemoryRosterStore() });
+    core.stores.staff.list = async () => { throw new Error('pg caído'); };
+    const h = await harness({ orgCore: core });
+    const res = await api(h, await login(h), '/api/overview');
+    assert.equal(res.status, 200);
+    const b = await json<{ agents: AgentInfo[]; health: Record<string, string> }>(res);
+    assert.deepEqual([b.agents.map((a) => a.name), b.health['xrosterdb']], [EIGHT, 'down']);
 });
 
 test('L3 overview: Redis/Evolution caídos o colgados -> 200 con "down" (sin romper el dashboard)', async () => {

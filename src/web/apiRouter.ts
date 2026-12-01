@@ -9,6 +9,9 @@ import type { ApprovalManager } from '../core/approvals';
 import { normalizeCode } from '../core/approvals';
 import { SIGNATURES, type SentinelControl } from '../core/jarvis';
 import { errorMessage, silentLogger, type Logger } from '../core/logger';
+import type { OrgCore } from '../org/core';
+import type { StaffProfile, StaffStatus } from '../org/staffStore';
+import type { OrgDefinition, RoleId } from '../org/types';
 import { LOGIN_WINDOW_MS, clientIp, type Session, type WebAuth } from './auth';
 
 export type HealthState = 'up' | 'down';
@@ -21,6 +24,8 @@ export interface ApiDeps {
     sentinel: SentinelControl;
     /** Aviso al War Room (EvolutionClient con guardrail de destino). */
     notify: (text: string) => Promise<void>;
+    /** Organigrama y estado real de los funcionarios para overview. */
+    orgCore?: Pick<OrgCore, 'org' | 'stores'>;
     probes?: { redis?: Probe; evolution?: Probe };
     probeTimeoutMs?: number;
     clock?: () => Date;
@@ -31,20 +36,38 @@ export interface ApiDeps {
 export interface AgentInfo {
     name: string;
     role: string;
+    /** Fase de incorporación (histórica): las tres están en producción. */
     phase: 'F1' | 'F2' | 'F3';
+    level: 'N1' | 'N2' | 'N3';
     active: boolean;
+    status: StaffStatus;
 }
 
-/** Roster visual (RFC-2026-003 §3): F1 activos; F2/F3 "Próximamente". */
-export const AGENT_ROSTER: readonly AgentInfo[] = [
-    { name: 'Jarvis', role: 'Orquestador del War Room', phase: 'F1', active: true },
-    { name: 'Sentinel', role: 'QoS y alertas proactivas', phase: 'F1', active: true },
-    { name: 'Tank', role: 'Infraestructura y hardware', phase: 'F1', active: true },
-    { name: 'Shikamaru', role: 'Planificación SDD', phase: 'F1', active: true },
-    { name: 'Axelrod', role: 'Cuotas, capacidad y modelos', phase: 'F2', active: false },
-    { name: 'Atlas', role: 'PM y operaciones', phase: 'F2', active: false },
-    { name: 'Skipper', role: 'Despliegues y releases', phase: 'F3', active: false }
-];
+const PHASES: Record<RoleId, AgentInfo['phase']> = {
+    jarvis: 'F1', sentinel: 'F1', tank: 'F1', shikamaru: 'F1', axelrod: 'F2', atlas: 'F2', cerverus: 'F2', skipper: 'F3'
+};
+
+/** Los 8 Funcionarios v2 (RFC-2026-004). Respaldo cuando orgCore no está inyectado; con orgCore mandan org/ y staff_profiles. */
+export const AGENT_ROSTER: readonly AgentInfo[] = ([
+    ['jarvis', 'Jarvis', 'Gerente Operativo & Enlace con Dirección', 'N1'],
+    ['atlas', 'Atlas', 'Jefe de Operaciones & PM', 'N2'],
+    ['axelrod', 'Axelrod', 'Contralor / Contador de Recursos IA', 'N2'],
+    ['shikamaru', 'Shikamaru', 'Arquitecto Jefe & Planificación SDD', 'N2'],
+    ['cerverus', 'Cerverus', 'CISO / Oficial de Seguridad', 'N2'],
+    ['sentinel', 'Sentinel', 'Especialista de Monitoreo & QoS', 'N3'],
+    ['tank', 'Tank', 'Especialista de Infraestructura & Hardware', 'N3'],
+    ['skipper', 'Skipper', 'Especialista de Releases & Despliegues', 'N3']
+] as const).map(([id, name, role, level]) => ({ name, role, phase: PHASES[id], level, active: true, status: 'active' }));
+
+/** Sin fila en staff_profiles rige `active`, igual que en BudgetGuard. */
+function rosterFrom(org: OrgDefinition, staff: readonly StaffProfile[]): AgentInfo[] {
+    const byId = new Map(staff.map((p) => [p.agent_id, p]));
+    return org.roleIds.map((id) => {
+        const r = org.roles[id];
+        const status = byId.get(id)?.status ?? 'active';
+        return { name: r.displayName, role: r.title, phase: PHASES[id], level: `N${r.level}`, active: status === 'active', status };
+    });
+}
 
 export const MAX_SILENCE_MINUTES_WEB = 10_080; // 7 días
 const ALERT_STATES: readonly AlertStateFilter[] = ['all', 'down', 'degraded', 'ok'];
@@ -184,7 +207,8 @@ export function createApiRouter(d: ApiDeps): (req: IncomingMessage, res: ServerR
         const now = clock();
         const dbFailed = { value: false };
         const empty: ProviderUsage[] = [];
-        const [redis, evolution, paused, silencedAll, alertsActive, approvalsPending, pending, last5h, last24h] = await Promise.all([
+        const core = d.orgCore;
+        const [redis, evolution, paused, silencedAll, alertsActive, approvalsPending, pending, last5h, last24h, staff] = await Promise.all([
             withTimeout(d.probes?.redis, probeTimeout),
             withTimeout(d.probes?.evolution, probeTimeout),
             safe('paused', () => s.getFlag(FLAG_PAUSED), null, dbFailed),
@@ -193,14 +217,15 @@ export function createApiRouter(d: ApiDeps): (req: IncomingMessage, res: ServerR
             safe('approvals', () => s.countApprovals('pending'), 0, dbFailed),
             safe('pending', () => s.listApprovals({ status: 'pending', limit: PENDING_PREVIEW }), [], dbFailed),
             safe('quota5h', () => s.aggregateQuota(new Date(now.getTime() - 5 * HOUR_MS)), empty, dbFailed),
-            safe('quota24h', () => s.aggregateQuota(new Date(now.getTime() - 24 * HOUR_MS)), empty, dbFailed)
+            safe('quota24h', () => s.aggregateQuota(new Date(now.getTime() - 24 * HOUR_MS)), empty, dbFailed),
+            safe<StaffProfile[]>('staff', async () => (core ? core.stores.staff.list() : []), [], dbFailed)
         ]);
         sendJson(res, 200, {
             generated_at: now.toISOString(),
             health: { xrosterdb: dbFailed.value ? 'down' : 'up', redis, evolution },
             paused: paused === 'true',
             sentinel_silenced_all_until: parseFutureDate(silencedAll, now),
-            agents: AGENT_ROSTER,
+            agents: core ? rosterFrom(core.org, staff) : AGENT_ROSTER,
             alerts_active: alertsActive,
             approvals_pending: approvalsPending,
             pending_approvals: pending,

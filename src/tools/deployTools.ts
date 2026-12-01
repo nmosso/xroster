@@ -14,6 +14,11 @@ const REF = /^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$/;
 const LIMIT = /^[A-Za-z0-9_*!&][A-Za-z0-9_.,:*!&[\]-]{0,499}$/;
 const EMPTY_PLAN = /^(n\/?a|no aplica|ningun[oa]?|none|sin rollback|no|-+|\.+)?$/i;
 
+/** Plan de rollback ausente o que no dice nada ("n/a", "ninguno", "-"…). */
+export function isEmptyPlan(plan: string): boolean {
+    return EMPTY_PLAN.test(plan.trim());
+}
+
 export function isActiveTask(status: unknown): boolean {
     return !TERMINAL_STATUSES.has(String(status));
 }
@@ -163,7 +168,7 @@ export class DeployTools {
         const rollbackTemplate = p['rollback_template_id'] ?? null;
         if (rollbackTemplate !== null && !allowed(rollbackTemplate)) failures.push('rollback_template_id fuera de whitelist');
         const plan = typeof p['rollback_plan'] === 'string' ? p['rollback_plan'].trim() : '';
-        if (EMPTY_PLAN.test(plan)) failures.push('falta rollback_plan explícito');
+        if (isEmptyPlan(plan)) failures.push('falta rollback_plan explícito');
         const debug = p['debug'] ?? false;
         if (typeof debug !== 'boolean') failures.push('debug con formato inválido');
         return {
@@ -174,7 +179,7 @@ export class DeployTools {
     }
 }
 
-function isHealthUrl(raw: string): boolean {
+export function isHealthUrl(raw: string): boolean {
     try {
         const u = new URL(raw);
         return (u.protocol === 'http:' || u.protocol === 'https:') && !u.username && !u.password;

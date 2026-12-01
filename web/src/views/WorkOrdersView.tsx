@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, errorText } from '../api';
 import type {
     Priority, RiskApproval, RiskApprovalStatus, RiskDimensionId, SecurityVerdict, WorkOrderDetail, WorkOrderEvent, WorkOrderEventType,
@@ -160,6 +160,65 @@ function DetailPanel({ detail, onClose }: { detail: WorkOrderDetail; onClose: ()
     );
 }
 
+/** Espejo de APPROVED_TEMPLATES (src/tools/semaphoreClient.ts, Proyecto 1); la API valida igualmente. */
+const RELEASE_TEMPLATES: { id: number; name: string }[] = [
+    { id: 9, name: '1: xClientSQL Limited' },
+    { id: 10, name: 'A: xManager All Servers' },
+    { id: 11, name: 'A: xClientSQL All Servers' },
+    { id: 12, name: 'Proxmox Iptables' },
+    { id: 13, name: '1: xManager Limited' },
+    { id: 14, name: '1: xServerSQL' },
+    { id: 15, name: '9: :Loon xClientSQL Limited' }
+];
+
+function ReleaseForm({ onCreated, onError, onClose }: { onCreated: (code: string) => Promise<void>; onError: (err: unknown) => void; onClose: () => void }) {
+    const [templateId, setTemplateId] = useState('');
+    const [plan, setPlan] = useState('');
+    const [note, setNote] = useState('');
+    const [busy, setBusy] = useState(false);
+    const ready = templateId !== '' && plan.trim() !== '';
+
+    async function submit(e: FormEvent) {
+        e.preventDefault();
+        if (!ready || busy) return;
+        setBusy(true);
+        try {
+            const message = note.trim();
+            const r = await api.createRelease({ template_id: Number(templateId), rollback_plan: plan.trim(), ...(message ? { message } : {}) });
+            await onCreated(r.work_order.code);
+        } catch (err) {
+            onError(err);
+            setBusy(false);
+        }
+    }
+
+    return (
+        <form className="panel release-form" aria-label="Nuevo release" onSubmit={(e) => void submit(e)}>
+            <h2>Nuevo release · Proyecto 1</h2>
+            <label>
+                <span>Template de Semaphore</span>
+                <select required value={templateId} disabled={busy} onChange={(e) => setTemplateId(e.target.value)}>
+                    <option value="">Elegí un template</option>
+                    {RELEASE_TEMPLATES.map((t) => <option key={t.id} value={t.id}>[{t.id}] {t.name}</option>)}
+                </select>
+            </label>
+            <label>
+                <span>Plan de rollback (obligatorio)</span>
+                <textarea required rows={3} maxLength={2000} value={plan} disabled={busy} onChange={(e) => setPlan(e.target.value)} />
+            </label>
+            <label>
+                <span>Nota (opcional)</span>
+                <input maxLength={1000} value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} />
+            </label>
+            <p className="muted">Crea la orden para Skipper. No ejecuta nada: faltan preflight, dictamen de Cerverus y tu aprobación en Risk Gate.</p>
+            <div className="approval-actions">
+                <button type="button" className="btn ghost" disabled={busy} onClick={onClose}>Descartar</button>
+                <button type="submit" className="btn primary" disabled={busy || !ready}>{busy ? 'Creando…' : 'Crear release'}</button>
+            </div>
+        </form>
+    );
+}
+
 type Decision = { approval: RiskApproval; action: 'confirm' | 'cancel' };
 
 export function WorkOrdersView() {
@@ -178,6 +237,7 @@ export function WorkOrdersView() {
     const [dialog, setDialog] = useState<Decision | null>(null);
     const [override, setOverride] = useState(false);
     const [busy, setBusy] = useState(false);
+    const [releasing, setReleasing] = useState(false);
     // Descarta respuestas viejas cuando cambian los filtros o la orden elegida antes de que lleguen.
     const ordersSeq = useRef(0);
     const detailSeq = useRef(0);
@@ -255,15 +315,28 @@ export function WorkOrdersView() {
         }
     }
 
+    async function releaseCreated(code: string) {
+        setReleasing(false);
+        setError(null);
+        setNotice({ tone: 'ok', text: `${code} creada para Skipper. Tras el preflight aparecerá en Risk Gate para tu decisión.` });
+        await Promise.all([loadOrders(), loadRisk()]);
+        setSelected(code);
+    }
+
     const filtered = assignedTo !== '' || status !== '' || priority !== '';
     const vetoDialog = dialog !== null && dialog.action === 'confirm' && hasVeto(dialog.approval);
     const shown = detail && detail.work_order.code === selected ? detail : null;
 
     return (
         <>
-            <PageHeader title="Work Orders y Risk Gate" subtitle="Órdenes entre funcionarios y acciones de riesgo que esperan a Dirección" />
+            <PageHeader title="Work Orders y Risk Gate" subtitle="Órdenes entre funcionarios y acciones de riesgo que esperan a Dirección">
+                <button type="button" className="btn primary" aria-expanded={releasing} onClick={() => setReleasing((v) => !v)}>+ Nuevo Release (Semaphore)</button>
+            </PageHeader>
             {error && <Banner tone="error" onClose={() => setError(null)}>{error}</Banner>}
             {notice && <Banner tone={notice.tone} onClose={() => setNotice(null)}>{notice.text}</Banner>}
+            {releasing && (
+                <ReleaseForm onCreated={releaseCreated} onError={(err) => { setNotice(null); setError(errorText(err)); }} onClose={() => setReleasing(false)} />
+            )}
 
             <section className="approvals-section">
                 <h2>Risk Gate pendiente{pending && pending.length > 0 ? ` (${pending.length})` : ''}</h2>

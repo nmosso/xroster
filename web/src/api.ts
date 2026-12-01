@@ -2,8 +2,8 @@
 import type {
     AlertStateFilter, AlertsResponse, ApprovalActionResponse, ApprovalsResponse, AuditPage, AuditStatus,
     BudgetPolicy, BudgetPolicyInput, BudgetResponse, OrgResponse, Overview, Priority, QuotaRange, QuotaReport,
-    RiskApprovalsResponse, RiskDecisionResponse, SessionInfo, SilenceResponse, StaffBudgetPatch, StaffBudgetResponse,
-    WorkOrderDetail, WorkOrderStatus, WorkOrdersResponse
+    ReleaseInput, RiskApprovalsResponse, RiskDecisionResponse, SessionInfo, SilenceResponse, StaffBudgetPatch, StaffBudgetResponse,
+    WorkOrder, WorkOrderDetail, WorkOrderStatus, WorkOrdersResponse
 } from './types';
 
 export class ApiError extends Error {
@@ -91,6 +91,8 @@ export const api = {
         request<WorkOrdersResponse>('GET', `/api/v2/work-orders${qs(f)}`),
     workOrder: (code: string) => request<WorkOrderDetail>('GET', `/api/v2/work-orders/${encodeURIComponent(code)}`),
 
+    createRelease: (input: ReleaseInput) => request<{ work_order: WorkOrder }>('POST', '/api/v2/releases', input),
+
     riskApprovals: (status: 'pending' | 'all', limit = 50) => request<RiskApprovalsResponse>('GET', `/api/v2/risk-approvals${qs({ status, limit })}`),
     decideRisk: (code: string, action: 'confirm' | 'cancel', overrideVeto = false) =>
         request<RiskDecisionResponse>('POST', `/api/v2/risk-approvals/${encodeURIComponent(code)}/${action}`, action === 'confirm' ? { overrideVeto } : {})
@@ -111,7 +113,10 @@ const MESSAGES: Record<string, string> = {
     invalid_token_limit: 'Los límites deben ser enteros mayores a 0 y el de 24 h no puede ser menor al de 5 h.',
     invalid_emergency_reserve_pct: 'Reserva inválida: no puede bajar del 20% ni dejar la contención por debajo del umbral de alerta.',
     risk_approval_not_found: 'La aprobación ya no existe.',
-    work_order_not_found: 'La orden ya no existe.',
+    invalid_template_id: 'El template no está habilitado en este servidor.',
+    invalid_rollback_plan: 'El plan de rollback es obligatorio y debe ser explícito (hasta 2000 caracteres).',
+    invalid_message: 'La nota supera los 1000 caracteres.',
+    work_order_not_found:'La orden ya no existe.',
     not_pending: 'La aprobación ya fue decidida.',
     security_review_required: 'Riesgo HIGH: falta el dictamen de seguridad de Cerverus.',
     veto_override_required: 'Cerverus emitió un veto: hace falta autorizar explícitamente su anulación.',

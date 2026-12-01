@@ -26,7 +26,10 @@ function setup(opts: { classify?: string } = {}) {
     const approvals = new ApprovalManager({ store, clock });
     const gemini = fakeAdapter('gemini', () => completion(opts.classify ?? 'ninguno'));
     const router = new ProviderRouter({ store, adapters: { gemini }, clock });
-    const agents = { sentinel: agent('sentinel'), tank: agent('tank'), shikamaru: agent('shikamaru') };
+    const agents = {
+        sentinel: agent('sentinel'), tank: agent('tank'), shikamaru: agent('shikamaru'), axelrod: agent('axelrod'), atlas: agent('atlas'),
+        cerverus: agent('cerverus'), skipper: agent('skipper')
+    };
     const silences: [string, number][] = [];
     const sentinelControl: SentinelControl = {
         async silence(target, minutes) { silences.push([target, minutes]); return `silenciado ${target} ${minutes}`; },

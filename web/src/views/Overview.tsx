@@ -132,11 +132,11 @@ export function Overview({ go }: { go: (v: ViewId) => void }) {
                                 <span className="avatar" aria-hidden="true">{a.name.slice(0, 2)}</span>
                                 <div>
                                     <strong>{a.name}</strong>
-                                    <span className="muted">{a.role}</span>
+                                    <span className="muted">{a.level} · {a.role}</span>
                                 </div>
                                 {a.active
                                     ? <Badge tone={data.paused ? 'warn' : 'ok'}>{data.paused ? 'En pausa' : 'Activo'}</Badge>
-                                    : <Badge tone="muted">Próximamente ({a.phase})</Badge>}
+                                    : <Badge tone="muted">{a.status === 'throttled' ? 'Limitado' : 'Pausado'}</Badge>}
                             </li>
                         ))}
                     </ul>

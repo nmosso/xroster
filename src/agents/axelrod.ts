@@ -260,7 +260,7 @@ export function hasHeadroom(p: ProviderBudgetSnapshot): boolean {
     return !p.fail_closed && !p.contention_mode && p.windows.length > 0 && p.windows.every((w) => w.usage_pct < HEADROOM_MAX_PCT);
 }
 
-function topAgents(w: WindowStatus): WindowStatus['by_agent'] {
+export function topAgents(w: WindowStatus): WindowStatus['by_agent'] {
     return w.by_agent.filter((a) => a.tokens > 0).sort((a, b) => b.tokens - a.tokens);
 }
 

@@ -222,7 +222,9 @@ export class JarvisRoutines {
             lines.push(`🔐 ${a.code} · ${a.risk_level} · ${a.agent_id} → ${a.tool_id} · vence en ${left} min${review}`, `   ${oneLine(a.summary)}`);
         }
         for (const w of orders) lines.push(`🚨 P0 sin reclamar: ${w.code} (${w.assigned_to}) ${oneLine(w.title)}`);
-        lines.push('Decidir en cpanel-roster › Work Orders & Risk Gate.');
+        lines.push(approvals.length > 0
+            ? 'Decidir: CONFIRMAR / CANCELAR <RK-código>, o en cpanel-roster › Work Orders & Risk Gate.'
+            : 'Decidir en cpanel-roster › Work Orders & Risk Gate.');
         return neutralize(lines.join('\n'));
     }
 

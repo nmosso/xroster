@@ -347,6 +347,9 @@ details[open] > summary { margin-bottom: 8px; }
 .policy-fields { display: grid; grid-template-columns: 1fr 1fr 110px auto; gap: 10px; align-items: end; }
 
 /* ---------- v2 · Work orders y Risk Gate ---------- */
+.release-form label { display: flex; flex-direction: column; gap: 4px; font-size: 0.83rem; color: var(--muted); }
+.release-form input, .release-form select, .release-form textarea { width: 100%; color: var(--text); }
+.release-form textarea { padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); font: inherit; resize: vertical; }
 .wo-layout { align-items: start; }
 .wo-layout > .panel { min-width: 0; }
 tr.row-selected { background: var(--panel-2); }

@@ -77,7 +77,19 @@ async function harness(env: Record<string, string> = {}) {
     };
     const pending = async (tool: string) => (await core.stores.riskApprovals.list({ status: 'pending', limit: 10 })).find((a) => a.tool_id === tool);
     const order = async (code: string) => (await core.workOrders.get(code))!;
-    return { app, core, store, sent, logs, llm, sem, confirm, run, release, pending, order };
+    let seq = 0;
+    const say = async (text: string): Promise<string> => {
+        const r = await app.jarvis.handle({
+            message_id: `W${++seq}`, group_id: VALID_ENV['WHATSAPP_COMMAND_GROUP_ID']!, sender_phone: '5491122334455', sender_name: 'Op', from_me: false, text, timestamp: 1
+        });
+        assert.equal(r.status, 'ok', r.reply);
+        return r.reply!;
+    };
+    const overviewAgents = async () => {
+        const res = await fetch(`${base}/api/overview`, { headers: { cookie } });
+        return ((await res.json()) as { agents: { name: string; active: boolean }[] }).agents;
+    };
+    return { app, core, store, sent, logs, llm, sem, confirm, run, release, pending, order, say, overviewAgents };
 }
 
 /** Nada de lo emitido o persistido contiene el token ni el término restringido. */
@@ -179,6 +191,39 @@ test('L3: Semaphore caído no tumba la app: orden blocked, sin WhatsApp, y el re
         assert.equal((await h.order(wo.code)).order.status, 'blocked');
         assert.equal(h.sent.length, 0);
         assert.equal((await h.run('jarvis', 'daily-executive-digest')).status, 'ok');
+    } finally {
+        await h.app.stop();
+    }
+});
+
+test('E2E WhatsApp: los 4 funcionarios responden sin LLM y overview publica a los 8 activos', async () => {
+    const h = await harness();
+    try {
+        for (const [name, re] of [['Axelrod', /fail-closed/], ['Atlas', /Activas: 0/], ['Cerverus', /401/], ['Skipper', /DRY-RUN: activo/]] as const) {
+            assert.match(await h.say(`@${name} resumen`), re);
+        }
+        assert.equal(h.llm.calls, 0);
+        assert.equal((await h.overviewAgents()).filter((a) => a.active).length, 8);
+        await h.core.stores.staff.setStatus('atlas', 'paused');
+        assert.deepEqual((await h.overviewAgents()).filter((a) => !a.active).map((a) => a.name), ['Atlas']);
+    } finally {
+        await h.app.stop();
+    }
+});
+
+test('E2E WhatsApp: @Skipper deploy → preflight → RK HIGH → Cerverus → CONFIRMAR RK → Semaphore', async () => {
+    const h = await harness({ SKIPPER_DRY_RUN: 'false' });
+    try {
+        const reply = await h.say('@Skipper deploy 13 Redesplegar la referencia v2.0 con el mismo template');
+        const code = /WO-\d+/.exec(reply)![0];
+        assert.equal(h.sem.posts.length, 0);
+        assert.equal((await h.run('skipper', 'release-queue-check')).status, 'ok');
+        const rk = (await h.pending('deploy.execute'))!;
+        assert.deepEqual([rk.risk_level, rk.security_review?.verdict, h.sem.posts.length], ['HIGH', 'PASS', 0]);
+        assert.ok(h.sent.some((m) => m.includes(`CONFIRMAR ${rk.code}`)), 'la ficha indica cómo decidir desde WhatsApp');
+        assert.match(await h.say(`CONFIRMAR ${rk.code}`), /✅/);
+        assert.deepEqual([h.sem.posts.length, (await h.order(code)).order.status], [1, 'done']);
+        await assertClean(h, code);
     } finally {
         await h.app.stop();
     }

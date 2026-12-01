@@ -25,6 +25,7 @@ import { Cerverus } from './agents/cerverus';
 import { JarvisRoutines } from './agents/jarvisRoutines';
 import { ShikamaruRoutines } from './agents/shikamaruRoutines';
 import { Skipper } from './agents/skipper';
+import { createStaffChat } from './agents/staffChat';
 import { TankRoutines } from './agents/tankRoutines';
 import { DeployTools } from './tools/deployTools';
 import { SemaphoreClient } from './tools/semaphoreClient';
@@ -133,13 +134,15 @@ export function createApp(cfg: AppConfig, deps: AppDeps = {}): App {
         ...(cfg.xplanningGitToken ? { token: cfg.xplanningGitToken } : {})
     });
     const shikamaru = new Shikamaru({ router, approvals, logger, repo });
+    const webAuth = new WebAuth(cfg.web);
+    const releases = { projectId: cfg.semaphore.projectId, allowedTemplates: cfg.semaphore.allowedTemplates };
+    const staffChat = createStaffChat({ core: orgCore, store, releases, dryRun: cfg.skipper.dryRun, authFailures: (ms) => webAuth.authFailures(ms) });
     const jarvis = new Jarvis({
         commandGroupId: cfg.commandGroupId, ownerPhones: cfg.ownerPhones, store, messenger, approvals, router,
-        agents: { sentinel, tank, shikamaru }, sentinelControl: sentinel, logger
+        agents: { sentinel, tank, shikamaru, ...staffChat }, sentinelControl: sentinel, riskGate: orgCore.riskGate, logger
     });
     // Ola 2 (REQ-2026-015): rutinas deterministas de Axelrod (08:15) antes que las de Jarvis (08:30).
     const notify = (text: string): Promise<void> => jarvis.notify(text);
-    const webAuth = new WebAuth(cfg.web);
     const scheduler = orgCore.scheduler;
     // Ola 3 (REQ-2026-016): se registran antes que Axelrod/Jarvis para que el digest lea los cortes del mismo tick.
     const cerverus = new Cerverus({
@@ -171,9 +174,9 @@ export function createApp(cfg: AppConfig, deps: AppDeps = {}): App {
     });
     axelrod.register(scheduler);
     new JarvisRoutines({ core: orgCore, store, axelrod, notify, logger }).register(scheduler);
-    const apiV2 = createApiV2Router({ auth: webAuth, core: orgCore, notify, logger });
+    const apiV2 = createApiV2Router({ auth: webAuth, core: orgCore, notify, releases, logger });
     const api = createApiRouter({
-        auth: webAuth, store, approvals, sentinel, logger, notify,
+        auth: webAuth, store, approvals, sentinel, logger, notify, orgCore,
         probes: {
             redis: async () => { await redis.scan('0', 'MATCH', 'monitoring:tenant:*', 'COUNT', 1); return true; },
             evolution: () => messenger.ping()

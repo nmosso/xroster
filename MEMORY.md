@@ -3,8 +3,8 @@
 | Metadato | Detalle |
 | :--- | :--- |
 | **Spec** | `REQ-2026-012` + `REQ-2026-013` (Fase 1) · `REQ-2026-014`/`015`/`016`/`017` (Olas 1/2/3/4) · RFC `RFC-2026-004` |
-| **Estado** | Fase 1 completa · **xRoster v2 CERRADO: Olas 1, 2, 3 y 4 completas en código** · tsc limpio · `npm test` 553/553 |
-| **Última actualización** | 2026-11-30 |
+| **Estado** | Fase 1 completa · **xRoster v2 CERRADO: Olas 1, 2, 3 y 4 completas en código** · tsc limpio · `npm test` 584/584 |
+| **Última actualización** | 2026-12-01 |
 | **Pendiente fuera de este repo** | T-01 Fase 1 (forward en `xBackend`) · actualizar `Planning-X/Memory/INDEX.md` |
 
 ## 1. Qué es
@@ -25,10 +25,10 @@ src/
   web/auth.ts         cookie xroster_session HMAC-SHA256 (12 h), timingSafeEqual, rate-limit 5 fallos/IP/15 min, fail-closed 503
   web/apiRouter.ts    REST cpanel-roster: auth, overview, control/pause, quotas, alerts(+silence), approvals(confirm/cancel), audit
   web/apiV2Router.ts  GET /api/v2/{org,work-orders(/:code),routines,budget,risk-approvals} · PUT budget/policies, org/staff/:id/budget ·
-                      POST risk-approvals/:code/(confirm|cancel) · WebAuth 503/401 + Origin==Host obligatorio (403) + JSON (415)
+                      POST releases, risk-approvals/:code/(confirm|cancel) · WebAuth 503/401 + Origin==Host obligatorio (403) + JSON (415)
   org/ (v2 Ola 1)     yaml.ts parser acotado sin deps · orgLoader.ts fail-fast + syncStaffProfiles · toolCatalog.ts (48 tools)
                       toolRegistry.ts RBAC/L2 · workOrderStore/Service · budgetStore/budgetGuard · riskApprovalStore/riskGate
-                      routineRunStore/routineScheduler · staffStore · core.ts (createOrgCore + createOrgStores Pg|Memory)
+                      routineRunStore/routineScheduler · staffStore · releaseOrders · riskMessages · core.ts (createOrgCore + createOrgStores Pg|Memory)
   core/
     jarvis.ts         auth E.164, dedup, comandos deterministas, router de intenciones, firma de agentes
     approvals.ts      L1: código TK-/SH-XXX, TTL 5 min, compare-and-set (idempotente)
@@ -50,7 +50,7 @@ src/
     securityProbes.ts TLS, /internal/ 403, permisos .env, rol RO de BD (inyectables, timeout 8 s; error ≠ ok)
     semaphoreClient.ts REST L0 + runTask (inventario aprobado en código) · deployTools.ts preflight, polling, smoke, anti-SQL destructivo
   agents/ sentinel.ts · tank.ts · shikamaru.ts · axelrod.ts (alertas + 2 rutinas) · jarvisRoutines.ts (digest + pendientes)
-          atlas.ts · cerverus.ts · tankRoutines.ts · shikamaruRoutines.ts · routineSupport.ts (Ola 3) · skipper.ts (Ola 4)
+          atlas.ts · cerverus.ts · tankRoutines.ts · shikamaruRoutines.ts · routineSupport.ts (Ola 3) · skipper.ts (Ola 4) · staffChat.ts (WhatsApp 0 tokens)
 web/                         SPA cpanel-roster (Vite + React 18 + TS, sin libs de gráficos: SVG propio en components/UsageChart)
   src/api.ts                 fetch same-origin, 401 → Login global · views/{Login,Overview,Quotas,Alerts,Approvals,OrgView,BudgetView,WorkOrdersView}.tsx
 deploy/nginx-roster.xisrv.xyz.conf  TLS + `location ^~ /internal/ { return 403; }` + proxy_pass 127.0.0.1:3900
@@ -123,7 +123,9 @@ test/*.test.ts (npm test) · test/sql/*.test.ts (npm run test:sql, requiere TEST
   lo aprobado lo dicen. Estado desconocido de Semaphore = tarea activa. La salida conserva el final (≤4000) sin credenciales ni ANSI.
 - **Contingencia:** blocked + P0 + `deploy.rollback` HIGH (nunca automático; espera a que la tarea fallida termine). Rechazo 4xx del disparo
   o preflight = sin rollback. Rollback OK → orden `cancelled` con motivo. Cerverus marca [12] red y [10, 11] flota por sí mismo.
-
+- **Interacción v2 (2026-12-01):** `releaseOrders.ts` es la única alta de releases (WhatsApp `@Skipper deploy <id> <rollback>` y `POST /api/v2/releases`):
+  crea la WO como `jarvis` con `requested_by`/`channel` (nunca `source`: Atlas lo usa para cerrar) y no ejecuta nada; `deploy` solo al inicio del texto.
+  `CONFIRMAR|CANCELAR RK-` → RiskGate (`decidedBy` = teléfono); `OVERRIDE` supera un veto, no la falta de dictamen. Overview lee org + staff_profiles.
 ## 4. Operación
 - Entorno: `cp .env.example ../.env.roster` (fuera de git; compose `env_file`; `src/index.ts` lo lee desde `cwd`,
   override `XROSTER_ENV_FILE`, sin pisar el entorno). Compose: `docker compose --env-file ../.env.roster up -d --build`.
@@ -132,17 +134,15 @@ test/*.test.ts (npm test) · test/sql/*.test.ts (npm run test:sql, requiere TEST
 - cpanel-roster: `ROSTER_WEB_USER/PASSWORD`, `ROSTER_SESSION_SECRET` (`openssl rand -hex 32`) y `ROSTER_COOKIE_SECURE` en
   `../.env.roster`. Nginx: `deploy/nginx-roster.xisrv.xyz.conf` → sites-available, `certbot --nginx -d roster.xisrv.xyz`, `nginx -t && reload`.
 ## 5. Verificación
-- 2026-11-30 (Ola 4): `npx tsc --noEmit` (raíz y web) → 0 errores · `npm test` → 553/553 (E2E: `test/ola{3,4}E2E.test.ts`). Prohibido build local de `web/`.
+- 2026-12-01: `npx tsc --noEmit` (raíz y web) → 0 errores · `npm test` → 584/584 (E2E: `test/ola{3,4}E2E.test.ts`). Prohibido build local de `web/`.
 - **No verificado aún:** `docker build`, `test:sql` real (sin PostgreSQL local), SPA contra API real, Semaphore real (todo mockeado).
 ## 6. Compromiso de completitud
 - [x] Olas 1 a 4 (REQ-2026-014..017): roadmap de código de xRoster v2 cerrado.
 - [ ] Ola 4 en producción: token de usuario `skipper` (solo Proyecto 1) en `../.env.roster`; probar dry-run antes de `SKIPPER_DRY_RUN=false`.
-- [ ] Alta de órdenes de release: sin UI ni comando de WhatsApp todavía (solo `workOrders.create` por código).
 - [ ] La confirmación espera el deploy (≤5 min): subir `proxy_read_timeout` (hoy 30 s) o se verá 504 aunque siga. Un reinicio a mitad de
   deploy deja la orden `in_progress` con el id de tarea en el timeline (revisar en Semaphore).
 - [ ] Ejecutar `npm run test:sql` contra PostgreSQL efímero (incluye `test/sql/orgV2.test.ts`) y `docker build`.
 - [ ] Ola 3 en producción: definir `CERVERUS_TLS_HOST` / `CERVERUS_INTERNAL_CHECK_URL` y `GRANT SELECT` RO sobre `incident_tickets`.
-- [ ] RK (incluido el rollback) vence en 5 min y se decide solo en cpanel-roster (WhatsApp CONFIRMAR admite TK-/SH-, no RK-).
 - [ ] **Antes de desplegar:** `BUDGET_*_TOKENS` reales en `../.env.roster` (sin política, Gemini/Claude se niegan salvo P0/humano).
 - [ ] T-01 en `xBackend` (forward firmado 3 s, fuera de este repo) · crear rol `xroster_user`/BD `xrosterdb` y rol RO de `PG_XSERVER_RO_URL` ·
   validar nombres reales de unidades systemd (xmanager/multicast/streamer) en una cabecera.
