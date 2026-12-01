@@ -37,7 +37,7 @@ projects:
     template_env: "SEMAPHORE_TEMPLATE_XBACKEND"
     requires_db_backup: true
     supports_tenant_limit: false
-    smoke_test_url: "http://100.64.0.42:4880/v3/monitoring/status"
+    smoke_test_url: "http://100.64.0.42:4880/debug/info"
     modes: [test, production]
 
   - id: xclientsql
