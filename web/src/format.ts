@@ -8,6 +8,9 @@ const df = new Intl.DateTimeFormat('es-AR', { day: '2-digit', month: '2-digit' }
 
 export const fmtInt = (n: number): string => nf.format(n);
 export const fmtCompact = (n: number): string => (Math.abs(n) < 10_000 ? nf.format(n) : compact.format(n));
+const pf = new Intl.NumberFormat('es-AR', { maximumFractionDigits: 2 });
+/** Valor ya expresado en puntos porcentuales: 7.5 → "7,5%". */
+export const fmtPct = (n: number): string => `${pf.format(n)}%`;
 export const fmtDateTime = (iso: string | null): string => (iso ? dtf.format(new Date(iso)) : '—');
 export const fmtTime = (d: Date): string => tf.format(d);
 export const fmtDay = (d: Date): string => df.format(d);

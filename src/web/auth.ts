@@ -130,6 +130,53 @@ export class LoginRateLimiter {
     }
 }
 
+export type AuthFailureKind = '401' | '429';
+
+export interface AuthFailureCounts {
+    unauthorized: number;
+    rate_limited: number;
+    last_at: Date | null;
+    /** Orígenes con más fallos (máx. 3). */
+    top_ips: { ip: string; count: number }[];
+}
+
+const FAILURE_RETENTION_MS = 7 * 86_400_000;
+const TOP_IPS = 3;
+
+/** Conteo ligero en memoria de 401/429 de login (REQ-2026-016: fuente de auth-and-l2-sentinel de Cerverus, 0 tokens). */
+export class AuthFailureCounter {
+    private entries: { at: number; kind: AuthFailureKind; ip: string }[] = [];
+    private readonly clock: () => Date;
+    private readonly maxEntries: number;
+
+    constructor(opts: { clock?: () => Date; maxEntries?: number } = {}) {
+        this.clock = opts.clock ?? (() => new Date());
+        this.maxEntries = opts.maxEntries ?? 5000;
+    }
+
+    record(kind: AuthFailureKind, ip: string): void {
+        const now = this.clock().getTime();
+        this.entries.push({ at: now, kind, ip: ip.slice(0, 64) });
+        if (this.entries.length > this.maxEntries || this.entries[0]!.at < now - FAILURE_RETENTION_MS) {
+            this.entries = this.entries.filter((e) => e.at >= now - FAILURE_RETENTION_MS).slice(-this.maxEntries);
+        }
+    }
+
+    counts(windowMs: number): AuthFailureCounts {
+        const since = this.clock().getTime() - Math.min(windowMs, FAILURE_RETENTION_MS);
+        const recent = this.entries.filter((e) => e.at >= since);
+        const byIp = new Map<string, number>();
+        for (const e of recent) byIp.set(e.ip, (byIp.get(e.ip) ?? 0) + 1);
+        const last = recent.at(-1);
+        return {
+            unauthorized: recent.filter((e) => e.kind === '401').length,
+            rate_limited: recent.filter((e) => e.kind === '429').length,
+            last_at: last ? new Date(last.at) : null,
+            top_ips: [...byIp].map(([ip, count]) => ({ ip, count })).sort((a, b) => b.count - a.count).slice(0, TOP_IPS)
+        };
+    }
+}
+
 export type LoginResult =
     | { ok: true; cookie: string; session: Session }
     | { ok: false; reason: 'invalid' | 'rate_limited' | 'disabled' };
@@ -142,9 +189,11 @@ export interface WebAuthOptions {
 export class WebAuth {
     private readonly clock: () => Date;
     private readonly limiter: LoginRateLimiter;
+    private readonly failures: AuthFailureCounter;
 
     constructor(private readonly cfg: WebConfig, opts: WebAuthOptions = {}) {
         this.clock = opts.clock ?? (() => new Date());
+        this.failures = new AuthFailureCounter({ clock: this.clock });
         this.limiter = opts.limiter ?? new LoginRateLimiter({ clock: () => this.clock().getTime() });
     }
 
@@ -155,18 +204,27 @@ export class WebAuth {
 
     login(ip: string, user: string, password: string): LoginResult {
         if (!this.configured) return { ok: false, reason: 'disabled' };
-        if (this.limiter.isBlocked(ip)) return { ok: false, reason: 'rate_limited' };
+        if (this.limiter.isBlocked(ip)) {
+            this.failures.record('429', ip);
+            return { ok: false, reason: 'rate_limited' };
+        }
         // Ambas comparaciones siempre se evalúan (sin cortocircuito) para no filtrar cuál falló por timing.
         const userOk = safeEqual(user, this.cfg.user);
         const passOk = safeEqual(password, this.cfg.password ?? '');
         if (!(userOk && passOk)) {
             this.limiter.fail(ip);
+            this.failures.record('401', ip);
             return { ok: false, reason: 'invalid' };
         }
         this.limiter.reset(ip);
         const session: Session = { user: this.cfg.user, exp: Math.floor(this.clock().getTime() / 1000) + SESSION_TTL_SEC };
         const token = signSession(session, this.cfg.sessionSecret ?? '');
         return { ok: true, session, cookie: this.cookie(token, SESSION_TTL_SEC) };
+    }
+
+    /** 401 (credenciales inválidas) y 429 (rate-limit) de login dentro de la ventana. */
+    authFailures(windowMs: number): AuthFailureCounts {
+        return this.failures.counts(windowMs);
     }
 
     sessionFromCookie(header: string | undefined): Session | null {

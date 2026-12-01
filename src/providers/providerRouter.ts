@@ -1,6 +1,8 @@
-import type { AgentName, JsonObject, ProviderName, ProviderUsage, QuotaUsageEntry, RosterStore, TaskType } from '../db/store';
+import type { AgentName, BudgetSource, JsonObject, ProviderName, ProviderUsage, QuotaUsageEntry, RosterStore, TaskType } from '../db/store';
 import { neutralize } from '../core/text';
 import { errorMessage, silentLogger, type Logger } from '../core/logger';
+import type { BudgetDecision, BudgetDenyReason, BudgetGuard } from '../org/budgetGuard';
+import type { Priority } from '../org/types';
 
 export interface LlmRequest {
     agent: AgentName;
@@ -9,6 +11,27 @@ export interface LlmRequest {
     system?: string;
     maxOutputTokens?: number;
     metadata?: JsonObject;
+    /** Decisión de BudgetGuard que financia la invocación (se persiste en el ledger). Por defecto base. Con `budgetGuard` conectado la recalcula el router. */
+    budget?: { source: BudgetSource; isEmergencyReserve: boolean };
+    /** Prioridad para BudgetGuard (default P2). */
+    priority?: Priority;
+    /** Comando explícito de Dirección: habilita la reserva del 20%. */
+    overrideBy?: 'human';
+}
+
+export type BudgetDeniedReason = BudgetDenyReason | 'BUDGET_CHECK_FAILED';
+
+/** BudgetGuard negó el cupo: el proveedor no fue invocado (0 tokens). */
+export class BudgetDeniedError extends Error {
+    constructor(
+        readonly agentId: string,
+        readonly provider: ProviderName,
+        readonly priority: Priority,
+        readonly reason: BudgetDeniedReason
+    ) {
+        super(`Presupuesto denegado para ${agentId} en ${provider} (${priority}): ${reason}`);
+        this.name = 'BudgetDeniedError';
+    }
 }
 
 export interface LlmCompletion {
@@ -62,9 +85,11 @@ export interface ProviderRouterOptions {
     adapters: Partial<Record<ProviderName, ProviderAdapter>>;
     clock?: () => Date;
     logger?: Logger;
+    /** Gobierno 56/24/20 (REQ-2026-015 RF-01). Opcional: sin él no hay control de cupo. */
+    budgetGuard?: Pick<BudgetGuard, 'check'>;
 }
 
-/** Punto único de invocación IA: neutraliza terminología, mide latencia y registra SIEMPRE en quota_usage_ledger. */
+/** Punto único de invocación IA: valida cupo, neutraliza terminología, mide latencia y registra SIEMPRE en quota_usage_ledger. */
 export class ProviderRouter {
     private readonly clock: () => Date;
     private readonly logger: Logger;
@@ -78,9 +103,10 @@ export class ProviderRouter {
         return Boolean(this.opts.adapters[provider]);
     }
 
-    async complete(provider: ProviderName, req: LlmRequest): Promise<LlmCompletion> {
+    async complete(provider: ProviderName, request: LlmRequest): Promise<LlmCompletion> {
         const adapter = this.opts.adapters[provider];
         if (!adapter) throw new ProviderError(provider, 'not_configured', false, `Proveedor ${provider} no configurado`);
+        const req = await this.withBudget(adapter, request);
 
         const safeReq: LlmRequest = {
             ...req,
@@ -105,6 +131,31 @@ export class ProviderRouter {
         }
     }
 
+    /** RF-01: consulta BudgetGuard antes del SDK/CLI; si niega registra el rechazo (0 tokens) y lanza BudgetDeniedError. */
+    private async withBudget(adapter: ProviderAdapter, req: LlmRequest): Promise<LlmRequest> {
+        const guard = this.opts.budgetGuard;
+        if (!guard) return req;
+        const priority = req.priority ?? 'P2';
+        const emergency = priority === 'P0' || req.overrideBy === 'human';
+        let decision: Pick<BudgetDecision, 'allowed' | 'source' | 'isEmergencyReserve'> & { reason: BudgetDeniedReason | null };
+        try {
+            decision = await guard.check(req.agent, adapter.provider, priority, req.overrideBy ? { overrideBy: req.overrideBy } : {});
+        } catch (err) {
+            // L3 fail-closed: sin poder evaluar el cupo solo pasan las emergencias (misma regla que sin política).
+            this.logger.error('provider-router: BudgetGuard no disponible', { provider: adapter.provider, error: errorMessage(err) });
+            decision = { allowed: emergency, source: emergency ? 'emergency_reserve' : null, isEmergencyReserve: emergency, reason: emergency ? null : 'BUDGET_CHECK_FAILED' };
+        }
+        if (decision.allowed) {
+            return { ...req, budget: { source: decision.source ?? 'base', isEmergencyReserve: decision.isEmergencyReserve } };
+        }
+        const denied = new BudgetDeniedError(req.agent, adapter.provider, priority, decision.reason ?? 'BUDGET_CHECK_FAILED');
+        this.logger.warn('provider-router: presupuesto denegado', { agent: req.agent, provider: adapter.provider, priority, reason: denied.reason });
+        await this.record(adapter, { ...req, metadata: { ...(req.metadata ?? {}), budget_reason: denied.reason, priority } }, this.clock().getTime(), {
+            status: 'error', rate_limited: false, error_code: 'budget_denied', input_tokens: 0, output_tokens: 0, cached_tokens: 0
+        });
+        throw denied;
+    }
+
     async getQuotaSummary(): Promise<QuotaSummary> {
         const now = this.clock();
         const [last5h, last24h] = await Promise.all([
@@ -124,7 +175,8 @@ export class ProviderRouter {
         try {
             await this.opts.store.insertQuotaUsage({
                 agent_name: req.agent, provider: adapter.provider, model: adapter.model, task_type: req.taskType,
-                latency_ms: latency, metadata: req.metadata ?? {}, ...r
+                latency_ms: latency, metadata: req.metadata ?? {}, ...r,
+                ...(req.budget ? { budget_source: req.budget.source, is_emergency_reserve: req.budget.isEmergencyReserve } : {})
             });
         } catch (err) {
             this.logger.error('quota_usage_ledger: no se pudo registrar la invocación', { error: errorMessage(err), provider: adapter.provider });

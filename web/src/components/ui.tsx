@@ -40,12 +40,13 @@ interface ConfirmProps {
     confirmLabel: string;
     tone?: 'primary' | 'danger';
     busy?: boolean;
+    confirmDisabled?: boolean;
     onConfirm: () => void;
     onClose: () => void;
 }
 
 /** Diálogo modal nativo (<dialog>): foco atrapado y Esc para cerrar sin dependencias. */
-export function ConfirmDialog({ open, title, body, confirmLabel, tone = 'primary', busy, onConfirm, onClose }: ConfirmProps) {
+export function ConfirmDialog({ open, title, body, confirmLabel, tone = 'primary', busy, confirmDisabled, onConfirm, onClose }: ConfirmProps) {
     const ref = useRef<HTMLDialogElement>(null);
     useEffect(() => {
         const d = ref.current;
@@ -54,12 +55,12 @@ export function ConfirmDialog({ open, title, body, confirmLabel, tone = 'primary
         if (!open && d.open) d.close();
     }, [open]);
     return (
-        <dialog ref={ref} className="dialog" onClose={onClose} onCancel={(e) => { if (busy) e.preventDefault(); }}>
+        <dialog ref={ref} className="dialog" onClose={onClose} onCancel={(e) => { e.preventDefault(); if (!busy) onClose(); }}>
             <h2>{title}</h2>
             <div className="dialog-body">{body}</div>
             <div className="dialog-actions">
                 <button type="button" className="btn ghost" onClick={onClose} disabled={busy}>Volver</button>
-                <button type="button" className={`btn ${tone}`} onClick={onConfirm} disabled={busy} autoFocus>
+                <button type="button" className={`btn ${tone}`} onClick={onConfirm} disabled={busy || confirmDisabled} autoFocus>
                     {busy ? 'Procesando…' : confirmLabel}
                 </button>
             </div>

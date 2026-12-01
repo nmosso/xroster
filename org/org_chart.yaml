@@ -1,0 +1,63 @@
+# xRoster v2 — Organigrama de Funcionarios Digitales (RFC-2026-004 §4.1 · Manual §2 · REQ-2026-014 T-02).
+# Validado fail-fast al arranque por src/org/orgLoader.ts (subconjunto YAML acotado: sin anclas, tags ni bloques | >).
+# Cada ROLE.md repite level / reports_to / can_delegate_to y el loader exige que coincidan con este archivo.
+
+version: 1
+name: "xRoster v2"
+
+budget:
+  # 7% x 8 funcionarios = 56% base + 24% fondo flexible = 80% operativo; 20% reserva intangible (solo P0 / Humano).
+  default_share_pct: 7
+  flexible_pct: 24
+  operational_cap_pct: 80
+  emergency_reserve_pct: 20
+  thresholds:
+    warn_pct: 60
+    alert_pct: 75
+    contention_pct: 80
+
+limits:
+  max_hops: 4
+  max_llm_turns: 5
+
+roles:
+  - id: jarvis
+    level: 1
+    reports_to: human
+    can_delegate_to: [atlas, axelrod, shikamaru, cerverus]
+    role_file: roles/jarvis/ROLE.md
+  - id: atlas
+    level: 2
+    reports_to: jarvis
+    can_delegate_to: [sentinel, tank, skipper]
+    role_file: roles/atlas/ROLE.md
+  - id: axelrod
+    level: 2
+    reports_to: jarvis
+    can_delegate_to: []
+    role_file: roles/axelrod/ROLE.md
+  - id: shikamaru
+    level: 2
+    reports_to: jarvis
+    can_delegate_to: []
+    role_file: roles/shikamaru/ROLE.md
+  - id: cerverus
+    level: 2
+    reports_to: jarvis
+    can_delegate_to: [tank, skipper, shikamaru, atlas]
+    role_file: roles/cerverus/ROLE.md
+  - id: sentinel
+    level: 3
+    reports_to: atlas
+    can_delegate_to: [tank, atlas]
+    role_file: roles/sentinel/ROLE.md
+  - id: tank
+    level: 3
+    reports_to: atlas
+    can_delegate_to: [shikamaru]
+    role_file: roles/tank/ROLE.md
+  - id: skipper
+    level: 3
+    reports_to: atlas
+    can_delegate_to: [cerverus]
+    role_file: roles/skipper/ROLE.md

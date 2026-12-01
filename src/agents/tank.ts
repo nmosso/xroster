@@ -1,7 +1,7 @@
 import type { Approval } from '../db/store';
 import type { TenantRecord, TenantsLookup } from '../db/tenantsRepo';
 import type { ApprovalManager } from '../core/approvals';
-import { COMPONENT_LABEL, evaluateSnapshot, type NodeName } from '../core/health';
+import { COMPONENT_LABEL, evaluateSnapshot, type ComponentHealth, type NodeName } from '../core/health';
 import type { AgentRequest, SpecialistAgent } from '../core/jarvis';
 import { errorMessage, silentLogger, type Logger } from '../core/logger';
 import { MAX_TOOL_OUTPUT_CHARS, truncate } from '../core/text';
@@ -57,6 +57,14 @@ export interface TankOptions {
     serviceUnits?: ServiceUnits;
     clock?: () => Date;
     logger?: Logger;
+}
+
+export interface TankDiagnosis {
+    tenant: TenantRecord;
+    report: string;
+    health: ComponentHealth[];
+    ssh: SshResult[];
+    ird: IrdReading;
 }
 
 type Resolution = { tenant: TenantRecord } | { message: string };
@@ -115,7 +123,19 @@ export class Tank implements SpecialistAgent {
         } catch (err) {
             return `⚠️ ${errorMessage(err)} para ${t.tenantid}.`;
         }
+        const d = await this.inspectTenant(t);
+        const synthesis = await this.synthesize(d.report, d.ssh, d.ird);
+        return synthesis ? `${d.report}\n\n${synthesis}` : d.report;
+    }
 
+    /** Diagnóstico L0 determinista (0 tokens) por posición exacta; null si el tenant no existe. Lo usan las rutinas (REQ-2026-016). */
+    async inspect(position: string): Promise<TankDiagnosis | null> {
+        assertPosition(position);
+        const tenant = await this.o.tenants.findByPosition(position);
+        return tenant ? this.inspectTenant(tenant) : null;
+    }
+
+    private async inspectTenant(t: TenantRecord): Promise<TankDiagnosis> {
         const nowSec = Math.floor((this.o.clock?.() ?? new Date()).getTime() / 1000);
         const [snapshot, sshResults, ird] = await Promise.all([
             this.o.monitoring.getSnapshot(t.position).catch(() => null),
@@ -136,10 +156,7 @@ export class Tank implements SpecialistAgent {
         lines.push('SSH (read-only):');
         for (const s of sshResults) lines.push(`• ${COMPONENT_LABEL[s.target.node]} ${this.describeSsh(s)}`);
         lines.push(`• IRD ${ird.ok ? '✅ responde' : '⚠️ no responde'} (${ird.url})`);
-        const report = lines.join('\n');
-
-        const synthesis = await this.synthesize(report, sshResults, ird);
-        return synthesis ? `${report}\n\n${synthesis}` : report;
+        return { tenant: t, report: lines.join('\n'), health, ssh: sshResults, ird };
     }
 
     private describeSsh(s: SshResult): string {
@@ -201,7 +218,7 @@ export class Tank implements SpecialistAgent {
     }
 
     /** Handler `restart_service`: revalida catálogo y destino (defensa en profundidad), reinicia y hace post-check. */
-    async executeRestart(a: Approval): Promise<string> {
+    async executeRestart(a: Pick<Approval, 'payload'>): Promise<string> {
         const service = String(a.payload['service'] ?? '');
         const position = String(a.payload['position'] ?? '');
         if (!isAllowedService(service)) throw new Error(`servicio fuera de whitelist: ${service.slice(0, 30)}`);

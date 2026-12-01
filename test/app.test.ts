@@ -8,6 +8,7 @@ import { createApp } from '../src/app';
 import { loadConfig } from '../src/config';
 import { MemoryRosterStore } from '../src/db/memoryStore';
 import { FLAG_PAUSED } from '../src/db/store';
+import { OrgLoadError } from '../src/org/orgLoader';
 import { scriptedRunner, VALID_ENV } from './helpers';
 
 const GROUP = VALID_ENV['WHATSAPP_COMMAND_GROUP_ID']!;
@@ -186,6 +187,127 @@ test('createApp: Sentinel recibe SENTINEL_NOTIFY_COMPONENTS y gracias desde la c
     assert.doesNotMatch(noGrace.evolution[0]!, /xManager/, 'xmanager fuera de SENTINEL_NOTIFY_COMPONENTS');
     assert.equal((await noGrace.store.getAlertState('43:xmanager'))?.state, 'down');
     await noGrace.app.stop();
+});
+
+test('createApp (Ola 1): start sincroniza los 8 staff_profiles y monta /api/v2 con la misma sesión', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'xroster-app-v2-'));
+    const cfg = loadConfig({
+        ...VALID_ENV, PORT: '0', XPLANNING_LOCAL_DIR: join(dir, 'xPlanning'), SENTINEL_POLL_MS: '3600000',
+        ROSTER_WEB_PASSWORD: 'pw-123456', ROSTER_SESSION_SECRET: 'z'.repeat(64)
+    });
+    const app = createApp(cfg, {
+        store: new MemoryRosterStore(),
+        redis: { async scan() { return ['0', []]; }, async hgetall() { return {}; }, async quit() { return 'OK'; } },
+        tenantsDb: { async query() { return { rows: [] }; }, async end() {} },
+        runner: scriptedRunner(() => ({ code: 0 })),
+        webStaticDir: null
+    });
+    const port = await app.start();
+    const base = `http://127.0.0.1:${port}`;
+    try {
+        assert.equal((await app.orgCore.stores.staff.list()).length, 8);
+        assert.equal((await fetch(`${base}/api/v2/org`)).status, 401);
+        const login = await fetch(`${base}/api/auth/login`, {
+            method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: 'admin', password: 'pw-123456' })
+        });
+        const cookie = (login.headers.get('set-cookie') ?? '').split(';')[0]!;
+        const org = await fetch(`${base}/api/v2/org`, { headers: { cookie } });
+        assert.equal(org.status, 200);
+        assert.equal(((await org.json()) as { staff_profiles: unknown[] }).staff_profiles.length, 8);
+        assert.equal((await fetch(`${base}/api/v2/budget`, { headers: { cookie } })).status, 200);
+    } finally {
+        await app.stop();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('createApp (Ola 1): org/ inválido aborta el arranque (fail-fast) antes de abrir puertos', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'xroster-app-badorg-'));
+    try {
+        const cfg = loadConfig({ ...VALID_ENV, PORT: '0', XPLANNING_LOCAL_DIR: join(dir, 'xPlanning') });
+        assert.throws(() => createApp(cfg, {
+            store: new MemoryRosterStore(),
+            redis: { async scan() { return ['0', []]; }, async hgetall() { return {}; }, async quit() { return 'OK'; } },
+            tenantsDb: { async query() { return { rows: [] }; }, async end() {} },
+            orgDir: join(dir, 'org-inexistente')
+        }), OrgLoadError);
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+/** App con Ola 2 cableada: Gemini falso, fuente con proxmox caído y Evolution capturado. */
+function ola2(env: Record<string, string> = {}) {
+    const stale = String(Math.floor(Date.now() / 1000) - 900);
+    const store = new MemoryRosterStore();
+    const sent: string[] = [];
+    const gemini = { calls: 0 };
+    const app = createApp(loadConfig({ ...VALID_ENV, PORT: '0', SENTINEL_POLL_MS: '3600000', ...env }), {
+        store,
+        redis: {
+            async scan() { return ['0', ['monitoring:tenant:43']]; },
+            async hgetall() { return { proxmox_ts: stale }; },
+            async quit() { return 'OK'; }
+        },
+        tenantsDb: { async query() { return { rows: [] }; }, async end() {} },
+        runner: scriptedRunner(() => ({ code: 0 })),
+        fetchImpl: (async (_url: string | URL, init?: RequestInit) => {
+            sent.push(String((JSON.parse(String(init?.body ?? '{}')) as { text?: string }).text));
+            return new Response('{}', { status: 200 });
+        }) as typeof fetch,
+        geminiClient: { models: { async generateContent() { gemini.calls++; return { text: 'jarvis', usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 1 } }; } } },
+        webStaticDir: null
+    });
+    const ask = (id: string) => app.jarvis.handle({ message_id: id, group_id: GROUP, sender_phone: '541122334455', from_me: false, text: 'necesito una mano con un tema' });
+    return { app, store, sent, gemini, ask };
+}
+const BUDGET_ENV = { BUDGET_GEMINI_5H_TOKENS: '1000', BUDGET_GEMINI_24H_TOKENS: '1000' };
+
+test('createApp (Ola 2): start siembra budget_policies desde el entorno y ProviderRouter queda gobernado por BudgetGuard', async () => {
+    const t = ola2(BUDGET_ENV);
+    await t.app.start();
+    try {
+        assert.equal((await t.app.orgCore.stores.budget.getPolicy('gemini'))?.window_5h_token_limit, 1000);
+        await t.ask('B1');
+        assert.equal(t.gemini.calls, 1);
+        assert.equal(t.store.ledger.at(-1)?.budget_source, 'base');
+        await t.app.orgCore.stores.staff.updateBudget('jarvis', { status: 'paused' }, 80);
+        await t.ask('B2');
+        assert.equal(t.gemini.calls, 1, 'denegado: el SDK no se invoca');
+        assert.equal(t.store.ledger.at(-1)?.error_code, 'budget_denied');
+    } finally {
+        await t.app.stop();
+    }
+});
+
+test('createApp (Ola 2): Axelrod avisa el cruce de 75% al War Room y las 4 rutinas quedan registradas', async () => {
+    const t = ola2(BUDGET_ENV);
+    await t.app.start();
+    try {
+        await t.store.insertQuotaUsage({ agent_name: 'tank', provider: 'gemini', model: 'm', task_type: 'diagnose', input_tokens: 760, output_tokens: 0, cached_tokens: 0,
+            latency_ms: 1, status: 'ok', rate_limited: false, error_code: null, metadata: {} });
+        const s = t.app.orgCore.scheduler;
+        assert.equal((await s.runNow('axelrod', 'hourly-budget-audit')).status, 'ok');
+        assert.equal(t.sent.filter((m) => /Axelrod/.test(m)).length, 2, 'una por ventana (5h y 24h); el 60% no avisa');
+        assert.equal((await s.runNow('axelrod', 'daily-quota-report')).status, 'ok');
+        assert.equal((await s.runNow('jarvis', 'daily-executive-digest')).status, 'ok');
+        assert.match(t.sent.at(-1)!, /Resumen ejecutivo/);
+        assert.equal((await s.runNow('jarvis', 'pending-approvals-check')).status, 'skipped_no_work');
+    } finally {
+        await t.app.stop();
+    }
+});
+
+test('createApp (Ola 2): Sentinel abre work_order hacia tank en una caída confirmada', async () => {
+    const t = ola2({ SENTINEL_VM_GRACE_MS: '0' });
+    await t.app.start();
+    try {
+        await t.app.sentinel.tick();
+        const orders = await t.app.orgCore.workOrders.list({ limit: 10, assignedTo: 'tank' });
+        assert.ok(orders.some((o) => o.payload['component'] === 'proxmox' && o.priority === 'P1'));
+    } finally {
+        await t.app.stop();
+    }
 });
 
 test('createApp: stop() es idempotente', async () => {

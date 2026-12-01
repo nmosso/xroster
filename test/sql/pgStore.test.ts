@@ -54,12 +54,15 @@ if (!ADMIN_URL) {
         await store.initSchema();
     });
 
-    test('DDL: 5 tablas, índices exactos de §5.1 y columnas JSONB', async () => {
+    test('DDL: 5 tablas de 001 + 7 de 002, índices exactos de §5.1 y columnas JSONB', async () => {
         const store = await freshStore();
         const { rows: tables } = await store.pool.query<{ table_name: string }>(
             `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY table_name`
         );
-        assert.deepEqual(tables.map((t) => t.table_name), ['action_approvals', 'agent_audit_log', 'quota_usage_ledger', 'sentinel_alert_state', 'system_flags']);
+        assert.deepEqual(tables.map((t) => t.table_name), [
+            'action_approvals', 'agent_audit_log', 'budget_alerts_sent', 'budget_policies', 'quota_usage_ledger', 'risk_approvals',
+            'routine_runs', 'sentinel_alert_state', 'staff_profiles', 'system_flags', 'work_order_events', 'work_orders'
+        ]); // 001 (5 tablas) + 002 Ola 1 (7 tablas)
 
         const { rows: idx } = await store.pool.query<{ indexname: string; indexdef: string }>(
             `SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public'`
@@ -77,7 +80,9 @@ if (!ADMIN_URL) {
               WHERE table_schema = 'public' AND data_type = 'jsonb' ORDER BY table_name, column_name`
         );
         assert.deepEqual(jsonb.map((c) => `${c.table_name}.${c.column_name}`), [
-            'action_approvals.payload', 'agent_audit_log.metadata', 'quota_usage_ledger.metadata', 'sentinel_alert_state.metrics'
+            'action_approvals.payload', 'agent_audit_log.metadata', 'budget_alerts_sent.details', 'quota_usage_ledger.metadata',
+            'risk_approvals.action_payload', 'risk_approvals.risk_analysis', 'risk_approvals.security_review', 'sentinel_alert_state.metrics',
+            'staff_profiles.metadata', 'work_order_events.details', 'work_orders.payload', 'work_orders.result'
         ]);
         const ddl = await readFile(INIT_SQL_PATH, 'utf8');
         assert.match(ddl, /CREATE EXTENSION IF NOT EXISTS pgcrypto/);

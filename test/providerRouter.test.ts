@@ -88,7 +88,7 @@ test('falla del ledger no rompe la invocación (resiliencia)', async () => {
     assert.equal((await router.complete('gemini', REQ)).text, 'ok');
 });
 
-test('No-Astra: prompt/system se neutralizan antes del proveedor y la salida también', async () => {
+test('Terminología neutra: prompt/system se neutralizan antes del proveedor y la salida también', async () => {
     const gem = fakeAdapter('gemini', async () => ({ text: `reiniciá ${FORBIDDEN}`, inputTokens: 0, outputTokens: 0, cachedTokens: 0 }));
     const router = new ProviderRouter({ store: new MemoryRosterStore(), adapters: { gemini: gem } });
     const res = await router.complete('gemini', { ...REQ, prompt: `log de ${FORBIDDEN}server`, system: `sos ${FORBIDDEN}` });

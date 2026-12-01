@@ -6,14 +6,20 @@ import { Overview } from './views/Overview';
 import { Quotas } from './views/Quotas';
 import { Alerts } from './views/Alerts';
 import { Approvals } from './views/Approvals';
+import { OrgView } from './views/OrgView';
+import { BudgetView } from './views/BudgetView';
+import { WorkOrdersView } from './views/WorkOrdersView';
 
-export type ViewId = 'overview' | 'quotas' | 'alerts' | 'approvals';
+export type ViewId = 'overview' | 'quotas' | 'alerts' | 'approvals' | 'org' | 'budget' | 'workorders';
 
 const VIEWS: { id: ViewId; path: string; label: string; hint: string }[] = [
     { id: 'overview', path: '/', label: 'Overview', hint: 'Estado y kill-switch' },
     { id: 'quotas', path: '/cuotas', label: 'Cuotas IA', hint: 'Gemini y Claude' },
     { id: 'alerts', path: '/alertas', label: 'Alertas QoS', hint: 'Sentinel' },
-    { id: 'approvals', path: '/aprobaciones', label: 'Aprobaciones L1', hint: 'Y auditoría' }
+    { id: 'approvals', path: '/aprobaciones', label: 'Aprobaciones L1', hint: 'Y auditoría' },
+    { id: 'org', path: '/organizacion', label: 'Organización', hint: '8 funcionarios N1 / N2 / N3' },
+    { id: 'budget', path: '/presupuesto', label: 'Presupuesto 56/24/20', hint: 'Axelrod' },
+    { id: 'workorders', path: '/work-orders', label: 'Work Orders', hint: 'Y Risk Gate' }
 ];
 
 function viewFromPath(path: string): ViewId {
@@ -84,6 +90,9 @@ export function App() {
                 {view === 'quotas' && <Quotas />}
                 {view === 'alerts' && <Alerts />}
                 {view === 'approvals' && <Approvals />}
+                {view === 'org' && <OrgView />}
+                {view === 'budget' && <BudgetView />}
+                {view === 'workorders' && <WorkOrdersView />}
             </main>
         </div>
     );

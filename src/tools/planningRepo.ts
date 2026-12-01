@@ -125,6 +125,12 @@ export class PlanningRepo {
         return { synced: true };
     }
 
+    /** Commit actual de la copia local; null si no se puede leer. */
+    async head(): Promise<string | null> {
+        const r = await this.git(['rev-parse', 'HEAD']);
+        return r.code === 0 && !r.timedOut ? r.stdout.trim() || null : null;
+    }
+
     private safePath(rel: string): string | null {
         const p = resolve(this.root, rel);
         return p === this.root || p.startsWith(this.root + sep) ? p : null;

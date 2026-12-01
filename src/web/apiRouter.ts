@@ -49,19 +49,19 @@ export const AGENT_ROSTER: readonly AgentInfo[] = [
 export const MAX_SILENCE_MINUTES_WEB = 10_080; // 7 días
 const ALERT_STATES: readonly AlertStateFilter[] = ['all', 'down', 'degraded', 'ok'];
 const AUDIT_STATUSES: readonly AuditStatus[] = ['processing', 'ok', 'ignored', 'error', 'unauthorized'];
-const DEFAULT_MAX_BODY = 16 * 1024;
+export const DEFAULT_MAX_BODY = 16 * 1024;
 const MAX_FIELD = 256;
 const MAX_SEARCH = 100;
 const HOUR_MS = 3600_000;
 const PENDING_PREVIEW = 5;
 
-class HttpError extends Error {
+export class HttpError extends Error {
     constructor(readonly status: number, readonly code: string, readonly headers: Record<string, string> = {}) {
         super(code);
     }
 }
 
-function sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
+export function sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
     const json = JSON.stringify(body);
     res.writeHead(status, {
         'content-type': 'application/json; charset=utf-8',
@@ -73,7 +73,7 @@ function sendJson(res: ServerResponse, status: number, body: unknown, headers: R
     res.end(json);
 }
 
-async function readJson(req: IncomingMessage, maxBytes: number): Promise<unknown> {
+export async function readJson(req: IncomingMessage, maxBytes: number): Promise<unknown> {
     const ct = String(req.headers['content-type'] ?? '').toLowerCase();
     if (!ct.startsWith('application/json')) {
         req.resume();
@@ -96,13 +96,13 @@ async function readJson(req: IncomingMessage, maxBytes: number): Promise<unknown
     }
 }
 
-function asObject(v: unknown): Record<string, unknown> {
+export function asObject(v: unknown): Record<string, unknown> {
     if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new HttpError(400, 'invalid_body');
     return v as Record<string, unknown>;
 }
 
 /** Defensa CSRF complementaria a SameSite=Lax: si hay Origin, debe coincidir con Host. */
-function assertSameOrigin(req: IncomingMessage): void {
+export function assertSameOrigin(req: IncomingMessage): void {
     const origin = req.headers.origin;
     if (!origin) return;
     let host: string;

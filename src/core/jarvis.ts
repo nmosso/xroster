@@ -1,6 +1,6 @@
 import type { ProviderName, RosterStore } from '../db/store';
 import { FLAG_PAUSED, FLAG_SILENCED_ALL_UNTIL } from '../db/store';
-import { ProviderError, formatQuotaSummary, type ProviderRouter } from '../providers/providerRouter';
+import { BudgetDeniedError, ProviderError, formatQuotaSummary, type BudgetDeniedReason, type ProviderRouter } from '../providers/providerRouter';
 import type { ApprovalManager } from './approvals';
 import { normalizeCode } from './approvals';
 import type { Messenger } from './evolutionClient';
@@ -117,6 +117,16 @@ const HELP_TEXT = [
 ].join('\n');
 
 const PLAN_LABEL: Record<ProviderName, string> = { gemini: 'Gemini', claude: 'Claude Code' };
+
+const BUDGET_DENIED_TEXT: Record<BudgetDeniedReason, string> = {
+    NO_BUDGET_POLICY: 'sin política cargada (definila en cpanel-roster › Presupuesto).',
+    CONTENTION_MODE_RESERVE_PROTECTED: 'Modo Contención activo; el 20% de reserva queda protegido para P0.',
+    FLEXIBLE_FUND_EXHAUSTED: 'el funcionario agotó su cuota base y el fondo flexible.',
+    BUDGET_EXHAUSTED: 'la cuota de la ventana está agotada.',
+    AGENT_PAUSED: 'el funcionario está pausado desde cpanel-roster.',
+    UNKNOWN_AGENT: 'funcionario desconocido.',
+    BUDGET_CHECK_FAILED: 'no se pudo verificar el cupo (xrosterdb no disponible).'
+};
 
 // ---------------- Jarvis ----------------
 
@@ -283,6 +293,9 @@ export class Jarvis {
     }
 
     private errorReply(err: unknown): string {
+        if (err instanceof BudgetDeniedError) {
+            return `${SIGNATURES.jarvis}\n🪫 Presupuesto ${PLAN_LABEL[err.provider]}: ${BUDGET_DENIED_TEXT[err.reason]} No se consumieron tokens. Los comandos y menciones directas (@Tank, @Sentinel) siguen disponibles.`;
+        }
         if (err instanceof ProviderError && err.rateLimited) {
             return `${SIGNATURES.jarvis}\n⚠️ El plan ${PLAN_LABEL[err.provider]} alcanzó su límite de uso (429). Reintentá más tarde; quedó registrado en el ledger de cuotas.`;
         }

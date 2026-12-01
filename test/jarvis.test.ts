@@ -5,7 +5,7 @@ import { FLAG_PAUSED } from '../src/db/store';
 import { ApprovalManager } from '../src/core/approvals';
 import { Jarvis, parseCommand, detectMention, type SpecialistAgent, type SentinelControl, type SpecialistName } from '../src/core/jarvis';
 import type { WebhookPayload } from '../src/core/webhook';
-import { ProviderRouter, ProviderError } from '../src/providers/providerRouter';
+import { BudgetDeniedError, ProviderRouter, ProviderError } from '../src/providers/providerRouter';
 import { GROUP, OWNER, fakeMessenger, fakeAdapter, completion, fixedClock } from './helpers';
 
 function agent(name: SpecialistName, impl?: (text: string) => Promise<string>): SpecialistAgent & { calls: string[] } {
@@ -259,6 +259,17 @@ test('L3 429: Jarvis avisa claramente qué plan alcanzó el límite y audita err
     assert.match(text, /límite/);
     assert.match(text, /429/);
     assert.equal((await t.store.getAudit(m.message_id))?.status, 'error');
+});
+
+test('presupuesto denegado (BudgetGuard): Jarvis explica el motivo y audita error', async () => {
+    const t = setup();
+    t.agents.shikamaru.handle = async () => { throw new BudgetDeniedError('shikamaru', 'claude', 'P2', 'CONTENTION_MODE_RESERVE_PROTECTED'); };
+    const out = await t.jarvis.handle(msg('@Shikamaru resumí el INDEX'));
+    assert.equal(out.status, 'error');
+    const text = t.messenger.sent.at(-1)!.text;
+    assert.match(text, /Claude Code/);
+    assert.match(text, /Modo Contención/);
+    assert.doesNotMatch(text, /Error interno/);
 });
 
 test('error inesperado de un agente: respuesta controlada, no se propaga', async () => {

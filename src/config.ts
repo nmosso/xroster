@@ -1,5 +1,9 @@
+import { resolve } from 'node:path';
 import { parseOwnerPhones } from './core/phone';
 import { COMPONENT_LABEL, type Component } from './core/health';
+import type { ProviderName } from './db/store';
+import { parseTlsHost } from './tools/securityProbes';
+import { APPROVED_PROJECT_ID, APPROVED_TEMPLATES } from './tools/semaphoreClient';
 
 export type ClaudeProviderMode = 'cli' | 'api';
 
@@ -41,7 +45,45 @@ export interface AppConfig {
     tankServiceUnits: string | null;
     /** cpanel-roster (REQ-2026-013). Sin password o secret → `/api/*` responde 503 (fail-closed). */
     web: WebConfig;
+    /** Semilla de budget_policies (REQ-2026-015 §5.1). null = sin definir: no se siembra y BudgetGuard queda fail-closed. */
+    budgetLimits: BudgetLimits;
+    /** Auditoría de superficie de Cerverus (REQ-2026-016 §5). */
+    cerverus: CerverusConfig;
+    /** Semaphore UI + Skipper (REQ-2026-017 §5). Sin credenciales, todo preflight queda bloqueado (fail-closed). */
+    semaphore: SemaphoreConfig;
+    skipper: SkipperConfig;
 }
+
+export interface SemaphoreConfig {
+    url: string;
+    apiToken: string | null;
+    /** Fallback opcional por login si no hay token. */
+    user: string | null;
+    password: string | null;
+    projectId: number;
+    allowedTemplates: number[];
+}
+
+export interface SkipperConfig {
+    /** true salvo SKIPPER_DRY_RUN=false exacto. */
+    dryRun: boolean;
+    taskTimeoutMs: number;
+    smokeTimeoutMs: number;
+}
+
+export interface CerverusConfig {
+    /** `host[:puerto]`; null = probe TLS omitido. */
+    tlsHost: string | null;
+    tlsMinDays: number;
+    /** URL externa bajo /internal/ que debe responder 403; null = probe omitido. */
+    internalCheckUrl: string | null;
+    authFailThreshold: number;
+    authP0Threshold: number;
+    /** Archivo de entorno cuyos permisos se auditan (el mismo que carga src/index.ts). */
+    envFilePath: string;
+}
+
+export type BudgetLimits = Record<ProviderName, { window5h: number | null; window24h: number | null }>;
 
 export interface WebConfig {
     user: string;
@@ -105,6 +147,21 @@ export function loadConfig(env: Env): AppConfig {
         return [...new Set(items as Component[])];
     };
 
+    const tokens = (k: string): number | null => {
+        const n = int(k, 0, 0);
+        if (!Number.isSafeInteger(n)) {
+            problems.push(`${k} excede el entero máximo admitido`);
+            return null;
+        }
+        return n > 0 ? n : null;
+    };
+    const budgetFor = (prefix: string): BudgetLimits[ProviderName] => {
+        const window5h = tokens(`${prefix}_5H_TOKENS`);
+        const window24h = tokens(`${prefix}_24H_TOKENS`);
+        if (window5h !== null && window24h !== null && window24h < window5h) problems.push(`${prefix}_24H_TOKENS no puede ser menor que ${prefix}_5H_TOKENS`);
+        return { window5h, window24h };
+    };
+
     const webhookSecret = req('XROSTER_WEBHOOK_SECRET');
     if (webhookSecret && webhookSecret.length < 16) problems.push('XROSTER_WEBHOOK_SECRET debe tener al menos 16 caracteres');
 
@@ -123,6 +180,23 @@ export function loadConfig(env: Env): AppConfig {
 
     const branch = str('XPLANNING_BRANCH') || 'main';
     if (branch !== 'main') problems.push('XPLANNING_BRANCH debe ser "main" (Shikamaru solo sincroniza main)');
+
+    const tlsHost = opt('CERVERUS_TLS_HOST');
+    if (tlsHost && !parseTlsHost(tlsHost)) problems.push('CERVERUS_TLS_HOST debe ser host[:puerto], sin esquema');
+    const internalCheckUrl = opt('CERVERUS_INTERNAL_CHECK_URL');
+    if (internalCheckUrl && !/^https?:\/\/[^\s/]+/i.test(internalCheckUrl)) problems.push('CERVERUS_INTERNAL_CHECK_URL debe ser una URL http(s)');
+    const authFailThreshold = int('CERVERUS_AUTH_FAIL_THRESHOLD', 10, 1);
+    const authP0Threshold = int('CERVERUS_AUTH_P0_THRESHOLD', 20, 1);
+    if (authP0Threshold < authFailThreshold) problems.push('CERVERUS_AUTH_P0_THRESHOLD no puede ser menor que CERVERUS_AUTH_FAIL_THRESHOLD');
+
+    const semaphoreUrl = str('SEMAPHORE_URL') || 'http://100.64.0.14:3000';
+    // El valor no se repite en el mensaje: podría traer credenciales embebidas.
+    if (!/^https?:\/\/[^\s/@]+(\/[^\s@]*)?$/i.test(semaphoreUrl)) problems.push('SEMAPHORE_URL debe ser una URL http(s) sin credenciales');
+    const semaphoreProjectId = int('SEMAPHORE_PROJECT_ID', APPROVED_PROJECT_ID, 1);
+    if (semaphoreProjectId !== APPROVED_PROJECT_ID) problems.push(`SEMAPHORE_PROJECT_ID solo admite el proyecto aprobado ${APPROVED_PROJECT_ID} (REQ-2026-017 §3)`);
+    const approved = Object.keys(APPROVED_TEMPLATES);
+    const templatesRaw = str('SEMAPHORE_ALLOWED_TEMPLATES').split(',').map((s) => s.trim()).filter(Boolean);
+    if (templatesRaw.some((t) => !approved.includes(t))) problems.push(`SEMAPHORE_ALLOWED_TEMPLATES solo admite ${approved.join(', ')} (REQ-2026-017 §3)`);
 
     const cfg: AppConfig = {
         port: int('PORT', 3900, 0),
@@ -155,6 +229,21 @@ export function loadConfig(env: Env): AppConfig {
         sentinelVmGraceMs: int('SENTINEL_VM_GRACE_MS', 120_000, 0),
         sentinelIrdGraceMs: int('SENTINEL_IRD_GRACE_MS', 600_000, 0),
         tankServiceUnits: opt('TANK_SERVICE_UNITS'),
+        budgetLimits: { gemini: budgetFor('BUDGET_GEMINI'), claude: budgetFor('BUDGET_CLAUDE') },
+        cerverus: {
+            tlsHost, internalCheckUrl, authFailThreshold, authP0Threshold,
+            tlsMinDays: int('CERVERUS_TLS_MIN_DAYS', 15, 1),
+            envFilePath: str('XROSTER_ENV_FILE') || resolve(process.cwd(), '../.env.roster')
+        },
+        semaphore: {
+            url: semaphoreUrl, apiToken: opt('SEMAPHORE_API_TOKEN'), user: opt('SEMAPHORE_USER'), password: env['SEMAPHORE_PASSWORD'] || null,
+            projectId: semaphoreProjectId, allowedTemplates: [...new Set((templatesRaw.length > 0 ? templatesRaw : approved).map(Number))]
+        },
+        skipper: {
+            dryRun: str('SKIPPER_DRY_RUN') !== 'false',
+            taskTimeoutMs: int('SKIPPER_TASK_TIMEOUT_MS', 300_000, 1000),
+            smokeTimeoutMs: int('SKIPPER_SMOKE_TIMEOUT_MS', 8000, 100)
+        },
         web: {
             user: str('ROSTER_WEB_USER') || 'admin',
             // La password no se recorta: los espacios pueden ser parte de la clave.

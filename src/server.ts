@@ -17,6 +17,8 @@ export interface ServerOptions {
     onMessage: (payload: WebhookPayload) => Promise<unknown>;
     /** API web de cpanel-roster (`/api/*`). Sin handler → 404. */
     api?: HttpHandler;
+    /** API v2 de lectura del núcleo organizacional (`/api/v2/*`, REQ-2026-014 §6). Sin handler → la atiende `api`. */
+    apiV2?: HttpHandler;
     /** Directorio del SPA compilado (`dist/web`). Sin directorio → 404 para rutas no-API. */
     staticDir?: string | null;
     logger?: Logger;
@@ -129,8 +131,10 @@ export function createServer(opts: ServerOptions): http.Server {
             send(res, 200, { status: 'ok', service: 'xroster' });
             return;
         }
-        if (opts.api && (path === '/api' || path.startsWith('/api/'))) {
-            opts.api(req, res).catch((err: unknown) => {
+        const isV2 = path === '/api/v2' || path.startsWith('/api/v2/');
+        const apiHandler = isV2 && opts.apiV2 ? opts.apiV2 : opts.api;
+        if (apiHandler && (path === '/api' || path.startsWith('/api/'))) {
+            apiHandler(req, res).catch((err: unknown) => {
                 logger.error('error en API web', { path, error: errorMessage(err) });
                 if (!res.headersSent) send(res, 500, { error: 'internal' });
                 else res.destroy();

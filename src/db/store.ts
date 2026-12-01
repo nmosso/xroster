@@ -5,6 +5,8 @@ export type ProviderName = 'gemini' | 'claude';
 export type TaskType = 'route' | 'summary' | 'diagnose' | 'planning';
 export type LedgerStatus = 'ok' | 'error' | 'rate_limited';
 export type JsonObject = Record<string, unknown>;
+/** Tramo presupuestario 56/24/20 que financió la invocación (REQ-2026-014 §5.1, columnas de 002). */
+export type BudgetSource = 'base' | 'flexible' | 'emergency_reserve';
 
 export interface QuotaUsageEntry {
     agent_name: string;
@@ -21,6 +23,10 @@ export interface QuotaUsageEntry {
     metadata: JsonObject;
     /** Opcional: por defecto NOW(). */
     created_at?: Date;
+    /** Opcional: por defecto 'base'. */
+    budget_source?: BudgetSource;
+    /** Opcional: por defecto false (true = consumo de la reserva intangible del 20%). */
+    is_emergency_reserve?: boolean;
 }
 
 export interface ProviderUsage {

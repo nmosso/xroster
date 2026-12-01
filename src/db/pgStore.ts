@@ -16,6 +16,10 @@ export function likePattern(search: string | undefined): string | null {
 
 /** Ruta al DDL idempotente; válida tanto desde src/db (tsx) como desde dist/db (build). */
 export const INIT_SQL_PATH = join(__dirname, '..', '..', 'sql', '001_init_xrosterdb.sql');
+/** xRoster v2 Ola 1 (REQ-2026-014 §5.1): núcleo organizacional, work_orders, risk_approvals y presupuesto 56/24/20. */
+export const ORG_V2_SQL_PATH = join(__dirname, '..', '..', 'sql', '002_org_v2_core.sql');
+/** Migraciones idempotentes, en orden de aplicación. */
+export const MIGRATION_PATHS: readonly string[] = [INIT_SQL_PATH, ORG_V2_SQL_PATH];
 
 const APPROVAL_COLS = 'code, agent_name, action_type, target_tenant, summary_text, payload, status, requested_at, expires_at, decided_at, result_summary';
 const ALERT_COLS = 'alert_key, tenant_position, tenant_name, component, state, first_seen_at, last_notified_at, silenced_until, last_detail, metrics';
@@ -31,8 +35,10 @@ export class PgRosterStore implements RosterStore {
     }
 
     async initSchema(): Promise<void> {
-        const ddl = await readFile(INIT_SQL_PATH, 'utf8');
-        await this.pool.query(ddl);
+        for (const path of MIGRATION_PATHS) {
+            const ddl = await readFile(path, 'utf8');
+            await this.pool.query(ddl);
+        }
     }
 
     async close(): Promise<void> {
@@ -43,12 +49,13 @@ export class PgRosterStore implements RosterStore {
         await this.pool.query(
             `INSERT INTO public.quota_usage_ledger
                (created_at, agent_name, provider, model, task_type, input_tokens, output_tokens, cached_tokens,
-                latency_ms, status, rate_limited, error_code, metadata)
-             VALUES (COALESCE($1::timestamptz, NOW()), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)`,
+                latency_ms, status, rate_limited, error_code, metadata, budget_source, is_emergency_reserve)
+             VALUES (COALESCE($1::timestamptz, NOW()), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15)`,
             [
                 e.created_at ?? null, e.agent_name, e.provider, e.model, e.task_type,
                 Math.round(e.input_tokens), Math.round(e.output_tokens), Math.round(e.cached_tokens), Math.round(e.latency_ms),
-                e.status, e.rate_limited, e.error_code, JSON.stringify(e.metadata ?? {})
+                e.status, e.rate_limited, e.error_code, JSON.stringify(e.metadata ?? {}),
+                e.budget_source ?? 'base', e.is_emergency_reserve ?? false
             ]
         );
     }

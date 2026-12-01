@@ -19,9 +19,21 @@ import { PlanningRepo } from './tools/planningRepo';
 import { Sentinel } from './agents/sentinel';
 import { Tank, parseServiceUnits } from './agents/tank';
 import { Shikamaru } from './agents/shikamaru';
+import { Axelrod } from './agents/axelrod';
+import { Atlas, createTicketsReader } from './agents/atlas';
+import { Cerverus } from './agents/cerverus';
+import { JarvisRoutines } from './agents/jarvisRoutines';
+import { ShikamaruRoutines } from './agents/shikamaruRoutines';
+import { Skipper } from './agents/skipper';
+import { TankRoutines } from './agents/tankRoutines';
+import { DeployTools } from './tools/deployTools';
+import { SemaphoreClient } from './tools/semaphoreClient';
+import { createSecurityProbes, type SecurityProbes } from './tools/securityProbes';
 import { createServer } from './server';
 import { createApiRouter } from './web/apiRouter';
+import { createApiV2Router } from './web/apiV2Router';
 import { WebAuth } from './web/auth';
+import { createOrgCore, type OrgCore } from './org/core';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
@@ -33,9 +45,15 @@ export interface AppDeps {
     runner?: CommandRunner;
     fetchImpl?: typeof fetch;
     geminiClient?: GeminiClientLike;
+    /** Probes de superficie de Cerverus (TLS, /internal/, permisos, rol de BD). */
+    securityProbes?: SecurityProbes;
+    /** Intervalo de polling de tareas de Semaphore (tests). */
+    skipperPollMs?: number;
     logger?: Logger;
     /** Directorio del SPA compilado; por defecto `dist/web` si contiene index.html; null lo desactiva. */
     webStaticDir?: string | null;
+    /** Directorio org/ (org_chart.yaml + ROLE.md + SKILL.md); por defecto el del repo. */
+    orgDir?: string;
 }
 
 /** `dist/web` tanto desde dist/app.js (build) como desde src/app.ts (tsx). */
@@ -45,7 +63,9 @@ export interface App {
     readonly jarvis: Jarvis;
     readonly sentinel: Sentinel;
     readonly server: Server;
-    /** initSchema + HTTP + polling de Sentinel. Devuelve el puerto efectivo. */
+    /** Núcleo organizacional v2 (REQ-2026-014 Ola 1). */
+    readonly orgCore: OrgCore;
+    /** initSchema (001 + 002) + staff_profiles + HTTP + polling de Sentinel + scheduler. Devuelve el puerto efectivo. */
     start(): Promise<number>;
     /** Graceful shutdown idempotente. */
     stop(): Promise<void>;
@@ -55,9 +75,14 @@ const NAME_CACHE_TTL_MS = 10 * 60_000;
 
 export function createApp(cfg: AppConfig, deps: AppDeps = {}): App {
     const logger = deps.logger ?? silentLogger;
+    const store = deps.store ?? new PgRosterStore(cfg.pgXrosterUrl);
+    // RF-01: org/ se valida antes de crear conexiones o abrir puertos; un OrgLoadError aborta el arranque.
+    const orgCore: OrgCore = createOrgCore({
+        store, logger, budgetLimits: cfg.budgetLimits, ...(deps.orgDir ? { orgDir: deps.orgDir } : {}),
+        onBudgetAlert: (e): Promise<void> => axelrod.onBudgetAlert(e)
+    });
     const runner = deps.runner ?? spawnRunner;
     const fetchImpl = deps.fetchImpl ?? fetch;
-    const store = deps.store ?? new PgRosterStore(cfg.pgXrosterUrl);
     const redis = deps.redis ?? toRedisLike(new Redis(cfg.redisUrl, { maxRetriesPerRequest: 2, enableOfflineQueue: false }), logger);
     const tenantsDb = deps.tenantsDb ?? createReadOnlyPool(cfg.pgXserverRoUrl);
     const tenants = new TenantsRepo(tenantsDb);
@@ -73,7 +98,7 @@ export function createApp(cfg: AppConfig, deps: AppDeps = {}): App {
     adapters.claude = cfg.claudeProvider === 'api'
         ? new ClaudeApiAdapter({ apiKey: cfg.anthropicApiKey ?? '', model: cfg.claudeModel, fetchImpl })
         : new ClaudeCliAdapter({ runner, model: cfg.claudeModel });
-    const router = new ProviderRouter({ store, adapters, logger });
+    const router = new ProviderRouter({ store, adapters, logger, budgetGuard: orgCore.budget });
 
     const messenger = new EvolutionClient({
         baseUrl: cfg.evolutionApiUrl, apiKey: cfg.evolutionApiKey, instance: cfg.evolutionInstance, commandGroupId: cfg.commandGroupId, fetchImpl
@@ -95,27 +120,60 @@ export function createApp(cfg: AppConfig, deps: AppDeps = {}): App {
         notify: (text) => messenger.sendText(cfg.commandGroupId, text),
         pollMs: cfg.sentinelPollMs, cooldownMs: cfg.sentinelAlertCooldownMs, stormThreshold: cfg.sentinelStormThreshold,
         notifyComponents: cfg.sentinelNotifyComponents, notifyReminders: cfg.sentinelNotifyReminders,
-        vmGraceMs: cfg.sentinelVmGraceMs, irdGraceMs: cfg.sentinelIrdGraceMs
+        vmGraceMs: cfg.sentinelVmGraceMs, irdGraceMs: cfg.sentinelIrdGraceMs,
+        workOrders: orgCore.workOrders
     });
     const tank = new Tank({
         tenants, monitoring, approvals, router, fetchImpl, logger,
         ssh: new SshTool({ runner, user: cfg.sshUser, keyPath: cfg.sshKeyPath, timeoutMs: cfg.sshTimeoutMs }),
         serviceUnits: parseServiceUnits(cfg.tankServiceUnits ?? undefined)
     });
-    const shikamaru = new Shikamaru({
-        router, approvals, logger,
-        repo: new PlanningRepo({
-            runner, localDir: cfg.xplanningLocalDir, repoUrl: cfg.xplanningRepoUrl, branch: cfg.xplanningBranch,
-            ...(cfg.xplanningGitToken ? { token: cfg.xplanningGitToken } : {})
-        })
+    const repo = new PlanningRepo({
+        runner, localDir: cfg.xplanningLocalDir, repoUrl: cfg.xplanningRepoUrl, branch: cfg.xplanningBranch,
+        ...(cfg.xplanningGitToken ? { token: cfg.xplanningGitToken } : {})
     });
+    const shikamaru = new Shikamaru({ router, approvals, logger, repo });
     const jarvis = new Jarvis({
         commandGroupId: cfg.commandGroupId, ownerPhones: cfg.ownerPhones, store, messenger, approvals, router,
         agents: { sentinel, tank, shikamaru }, sentinelControl: sentinel, logger
     });
+    // Ola 2 (REQ-2026-015): rutinas deterministas de Axelrod (08:15) antes que las de Jarvis (08:30).
+    const notify = (text: string): Promise<void> => jarvis.notify(text);
+    const webAuth = new WebAuth(cfg.web);
+    const scheduler = orgCore.scheduler;
+    // Ola 3 (REQ-2026-016): se registran antes que Axelrod/Jarvis para que el digest lea los cortes del mismo tick.
+    const cerverus = new Cerverus({
+        core: orgCore, store, notify, logger, authFailures: (ms) => webAuth.authFailures(ms),
+        authFailThreshold: cfg.cerverus.authFailThreshold, authP0Threshold: cfg.cerverus.authP0Threshold,
+        probes: deps.securityProbes ?? createSecurityProbes({
+            tlsHost: cfg.cerverus.tlsHost, tlsMinDays: cfg.cerverus.tlsMinDays, internalCheckUrl: cfg.cerverus.internalCheckUrl,
+            envFilePath: cfg.cerverus.envFilePath, db: tenantsDb, fetchImpl
+        })
+    });
+    cerverus.register(scheduler);
+    orgCore.riskGate.onHighRisk((a) => cerverus.review(a));
+    const atlas = new Atlas({ core: orgCore, store, logger, tickets: createTicketsReader(tenantsDb) });
+    atlas.register(scheduler);
+    new TankRoutines({ core: orgCore, store, tank, monitoring, atlas, notify, logger }).register(scheduler);
+    new ShikamaruRoutines({ core: orgCore, store, repo, shikamaru, atlas, notify, logger }).register(scheduler);
+    // Ola 4 (REQ-2026-017): Semaphore UI es el único ejecutor; dry-run salvo SKIPPER_DRY_RUN=false.
+    const semaphore = new SemaphoreClient({
+        baseUrl: cfg.semaphore.url, token: cfg.semaphore.apiToken, user: cfg.semaphore.user, password: cfg.semaphore.password,
+        allowedProjectId: cfg.semaphore.projectId, allowedTemplates: cfg.semaphore.allowedTemplates, fetchImpl
+    });
+    new Skipper({
+        core: orgCore, store, atlas, notify, logger, semaphore, dryRun: cfg.skipper.dryRun,
+        taskTimeoutMs: cfg.skipper.taskTimeoutMs, smokeTimeoutMs: cfg.skipper.smokeTimeoutMs, pollIntervalMs: deps.skipperPollMs,
+        tools: new DeployTools({ semaphore, projectId: cfg.semaphore.projectId, allowedTemplates: cfg.semaphore.allowedTemplates, smokeTimeoutMs: cfg.skipper.smokeTimeoutMs, fetchImpl })
+    }).register(scheduler);
+    const axelrod = new Axelrod({
+        core: orgCore, store, notify, logger, onHeadroom: () => scheduler.runNow('shikamaru', 'headroom-architecture-review')
+    });
+    axelrod.register(scheduler);
+    new JarvisRoutines({ core: orgCore, store, axelrod, notify, logger }).register(scheduler);
+    const apiV2 = createApiV2Router({ auth: webAuth, core: orgCore, notify, logger });
     const api = createApiRouter({
-        auth: new WebAuth(cfg.web), store, approvals, sentinel, logger,
-        notify: (text) => jarvis.notify(text),
+        auth: webAuth, store, approvals, sentinel, logger, notify,
         probes: {
             redis: async () => { await redis.scan('0', 'MATCH', 'monitoring:tenant:*', 'COUNT', 1); return true; },
             evolution: () => messenger.ping()
@@ -125,14 +183,15 @@ export function createApp(cfg: AppConfig, deps: AppDeps = {}): App {
         logger.warn('cpanel-roster deshabilitado: falta ROSTER_WEB_PASSWORD o ROSTER_SESSION_SECRET (/api/* responde 503)');
     }
     const staticDir = deps.webStaticDir !== undefined ? deps.webStaticDir : (existsSync(join(DEFAULT_WEB_DIR, 'index.html')) ? DEFAULT_WEB_DIR : null);
-    const server = createServer({ secret: cfg.webhookSecret, onMessage: (p) => jarvis.handle(p), api, staticDir, logger });
+    const server = createServer({ secret: cfg.webhookSecret, onMessage: (p) => jarvis.handle(p), api, apiV2, staticDir, logger });
 
     let stopping: Promise<void> | null = null;
 
     return {
-        jarvis, sentinel, server,
+        jarvis, sentinel, server, orgCore,
         async start() {
             await store.initSchema();
+            await orgCore.start();
             await new Promise<void>((resolve, reject) => {
                 server.once('error', reject);
                 server.listen(cfg.port, () => { server.off('error', reject); resolve(); });
@@ -145,6 +204,7 @@ export function createApp(cfg: AppConfig, deps: AppDeps = {}): App {
         stop() {
             stopping ??= (async () => {
                 await sentinel.stop();
+                await orgCore.stop();
                 if (server.listening) {
                     const closed = new Promise<void>((r) => server.close(() => r()));
                     server.closeIdleConnections(); // keep-alive ociosos (navegador del cpanel) no deben demorar el shutdown

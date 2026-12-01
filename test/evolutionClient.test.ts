@@ -42,7 +42,7 @@ test('envío válido: POST /message/sendText/{instance} con apikey y body {numbe
     assert.deepEqual(JSON.parse(String(calls[0]!.init.body)), { number: GROUP, text: 'hola War Room' });
 });
 
-test('No-Astra: el texto saliente se neutraliza como última barrera', async () => {
+test('Terminología neutra: el texto saliente se neutraliza como última barrera', async () => {
     const { calls, fetchImpl } = spyFetch();
     await client(fetchImpl).sendText(GROUP, `servicio ${FORBIDDEN} caído`);
     assert.doesNotMatch(String(calls[0]!.init.body), new RegExp(FORBIDDEN, 'i'));

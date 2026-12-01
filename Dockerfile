@@ -39,6 +39,8 @@ COPY --from=build /app/dist ./dist
 COPY --from=web-builder /app/web/dist ./dist/web
 COPY package.json ./
 COPY sql ./sql
+# xRoster v2 (REQ-2026-014): organigrama, Hojas de Funciones y Skills validados fail-fast al arranque
+COPY org ./org
 
 RUN mkdir -p /data/xPlanning /home/node/.ssh /home/node/.claude \
     && chown -R node:node /data /home/node

@@ -58,7 +58,12 @@ export class MemoryRosterStore implements RosterStore {
     async close(): Promise<void> {}
 
     async insertQuotaUsage(entry: QuotaUsageEntry): Promise<void> {
-        this.ledger.push(clone({ ...entry, created_at: entry.created_at ?? new Date() }));
+        this.ledger.push(clone({
+            ...entry,
+            created_at: entry.created_at ?? new Date(),
+            budget_source: entry.budget_source ?? 'base',
+            is_emergency_reserve: entry.is_emergency_reserve ?? false
+        }));
     }
 
     async aggregateQuota(since: Date): Promise<ProviderUsage[]> {
