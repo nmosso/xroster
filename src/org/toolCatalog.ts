@@ -57,6 +57,9 @@ export const TOOL_CATALOG: readonly ToolSpec[] = [
     t('deploy.smoke_test', 'LOW', 'Smoke tests post-deploy'),
     t('deploy.execute', 'HIGH', 'Despliegue en producción (L1+)'),
     t('deploy.rollback', 'HIGH', 'Rollback de despliegue (L1+)'),
+    // Canales de cabecera vía xManager (REQ-2026-021): diagnóstico L0 (sentinel, tank) y reinicio L1 de 1 canal (tank)
+    t('xmanager_diagnose_channel', 'LOW', 'Diagnóstico de canal en xManager (solo lectura)'),
+    t('xmanager_restart_channel', 'MEDIUM', 'Reinicio atómico de 1 canal (L1, cooldown 15 min)'),
     // Infraestructura (Tank)
     t('ssh.xworker_action', 'MEDIUM', 'Acción correctiva por SSH (L1)'),
     t('xdevices.atomic_action', 'MEDIUM', 'Ajuste atómico de modulador (L1)'),

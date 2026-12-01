@@ -15,6 +15,7 @@ allowed_tools:
   - monitoring.read_influx
   - monitoring.read_ird
   - monitoring.read_proxmox
+  - xmanager_diagnose_channel
   - wo.create
   - wo.comment
   - whatsapp.escalate_p0_qos

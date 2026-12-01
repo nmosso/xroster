@@ -5,7 +5,9 @@ import { COMPONENT_LABEL, NODES, evaluateSnapshot, formatAge, type Component } f
 import { errorMessage, silentLogger, type Logger } from '../core/logger';
 import type { AgentRequest, SentinelControl, SpecialistAgent } from '../core/jarvis';
 import { SIGNATURES } from '../core/jarvis';
+import type { SupportTicket } from '../core/webhook';
 import type { MonitoringSource } from '../tools/monitoringSource';
+import type { ChannelTriage } from './channelTriage';
 import type { WorkOrderService } from '../org/workOrderService';
 import type { WorkOrderStatus, WorkOrderSummary } from '../org/workOrderStore';
 
@@ -29,6 +31,8 @@ export interface SentinelOptions {
     irdGraceMs?: number;
     /** Colaboración v2 (REQ-2026-015 RF-04): órdenes a `tank` en fallos confirmados. Sin él, solo alerta. */
     workOrders?: Pick<WorkOrderService, 'create' | 'comment' | 'list'>;
+    /** Triage de canales por ticket de soporte o consulta (REQ-2026-021). */
+    channels?: Pick<ChannelTriage, 'attend' | 'command'>;
 }
 
 /** Orden que sigue atendiéndose (RF-04): se comenta en lugar de duplicar. */
@@ -258,8 +262,16 @@ export class Sentinel implements SpecialistAgent, SentinelControl {
 
     // ---------------- Consultas y control ----------------
 
-    async handle(_req: AgentRequest): Promise<string> {
-        return this.whatIsDown();
+    async handle(req: AgentRequest): Promise<string> {
+        return (await this.o.channels?.command(req.text)) ?? this.whatIsDown();
+    }
+
+    /** Ticket de soporte → diagnóstico L0 y, si corresponde, propuesta L1; siempre y únicamente al War Room. */
+    async attendTicket(ticket: SupportTicket): Promise<string> {
+        if (!this.o.channels) throw new Error('triage de canales no configurado');
+        const text = await this.o.channels.attend(ticket);
+        await this.o.notify(text);
+        return text;
     }
 
     async whatIsDown(): Promise<string> {

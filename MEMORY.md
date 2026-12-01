@@ -2,8 +2,8 @@
 
 | Metadato | Detalle |
 | :--- | :--- |
-| **Spec** | `REQ-2026-012`/`013` (Fase 1) · `REQ-2026-014..017` (Olas 1-4) · `REQ-2026-020` (Skipper Universal + MCP) · `RFC-2026-004` |
-| **Estado** | **xRoster v2 + REQ-2026-020 TERMINADOS en código** · `tsc --noEmit` + `build` + `build:mcp` limpios · `npm test` **636/636** |
+| **Spec** | `REQ-2026-012`/`013` (Fase 1) · `REQ-2026-014..017` (Olas 1-4) · `REQ-2026-020` (Skipper + MCP) · `REQ-2026-021` (Piloto xManager) |
+| **Estado** | **xRoster v2 + REQ-2026-020 + REQ-2026-021 TERMINADOS en código** · `tsc --noEmit` limpio · `npm test` **712/712** |
 | **Última actualización** | 2026-12-01 |
 | **Pendiente fuera de este repo** | T-01 Fase 1 (forward en `xBackend`) · actualizar `Planning-X/Memory/INDEX.md` |
 
@@ -134,11 +134,10 @@ test/*.test.ts (npm test) · test/sql/*.test.ts (npm run test:sql, requiere TEST
 - cpanel-roster: `ROSTER_WEB_USER/PASSWORD`, `ROSTER_SESSION_SECRET` (`openssl rand -hex 32`) y `ROSTER_COOKIE_SECURE` en
   `../.env.roster`. Nginx: `deploy/nginx-roster.xisrv.xyz.conf` → sites-available, `certbot --nginx -d roster.xisrv.xyz`, `nginx -t && reload`.
 ## 5. Verificación
-- 2026-12-01: `tsc --noEmit` + `build` + `build:mcp` → 0 errores · `npm test` → **636/636** (incl. `releaseCatalog`, `releasePlanner`, `skipperPipeline`, `apiM2m`, `mcpServer`). Prohibido build local de `web/`.
-- **REQ-2026-020 (TERMINADA):** `org/release_catalog.yaml` + `releaseCatalog.ts` + `releasePlanner.ts` (modos `test`/`long_test`/`production`, backup preventivo obligatorio), Skipper multi-etapa fail-fast + `processNow()`, API M2M `/api/m2m/v1/*` (`XROSTER_M2M_TOKEN` fail-closed 503), MCP zero-deps `mcp/` (`dist-mcp/cli.js`, 7 tools) y 4 playbooks en `xAnsible/deploy/`.
+- 2026-12-01: `tsc --noEmit` (raíz, build y `web/`) → 0 errores · `npm test` → **712/712** (0 fail). Prohibido build local de `web/`.
+- **REQ-2026-020 (TERMINADA):** `org/release_catalog.yaml` + `releaseCatalog.ts` + `releasePlanner.ts`, Skipper multi-etapa, `/api/m2m/v1/*`, MCP `mcp/` (7 tools) y 4 playbooks `xAnsible/deploy/`.
+- **REQ-2026-021 (TERMINADA en código):** `tools/xmanagerClient.ts` (`8s` diagnose / `12s` restart), `POST /internal/support-ticket` (idempotente por `ticket_id`), `core/restartCooldown.ts` (15 min por `(pos, channelid)`, override `CONFIRMAR RK-… OVERRIDE`), `agents/channelTriage.ts` (`Sentinel` L0 + `@Sentinel diagnosticar` → `CONFIRMAR RK-` → `Tank` L1 + post-check 20 s). Env requeridos: `XMANAGER_APIKEY` y `XMANAGER_INTERNAL_PORT` (default `3000`).
 ## 6. Compromiso de completitud
-- [x] Olas 1-4 (`REQ-2026-014..017`) y Skipper Universal + MCP (`REQ-2026-020`): código completo y verificado.
-- [ ] Producción: dar de alta 4 playbooks `xAnsible/deploy/` en Semaphore y cargar `SEMAPHORE_TEMPLATE_*` + `XROSTER_M2M_TOKEN` + `SEMAPHORE_API_TOKEN` en `../.env.roster` (probar dry-run antes de `SKIPPER_DRY_RUN=false`).
-- [ ] Subir `proxy_read_timeout` Nginx (hoy 30 s) para deploys largos; correr `npm run test:sql` (PG efímero) y `docker build`.
-- [ ] Producción Ola 3/2: `CERVERUS_TLS_HOST`, `CERVERUS_INTERNAL_CHECK_URL`, `BUDGET_*_TOKENS`, rol `xroster_user`/BD `xrosterdb` y rol RO.
+- [x] Olas 1-4 (`REQ-2026-014..017`), Skipper + MCP (`REQ-2026-020`) y Piloto Canales `xManager` (`REQ-2026-021`): código verificado.
+- [ ] Producción: configurar `XMANAGER_APIKEY`, `XMANAGER_INTERNAL_PORT`, `XROSTER_SUPPORT_WEBHOOK_URL` (`xBackend`), `SEMAPHORE_TEMPLATE_*`, `XROSTER_M2M_TOKEN`, `SEMAPHORE_API_TOKEN`, `CERVERUS_*`, `BUDGET_*`, probar en 1 cabecera piloto y subir `proxy_read_timeout` Nginx.
 - Regla: este archivo ≤150 líneas; consolidar en vez de acumular.

@@ -54,6 +54,12 @@ test('loadConfig Sentinel push WhatsApp: valores inválidos se reportan', () => 
     assert.throws(bad({ SENTINEL_IRD_GRACE_MS: 'diez' }), /SENTINEL_IRD_GRACE_MS/);
 });
 
+test('loadConfig xManager (REQ-2026-021): defaults y overrides', () => {
+    assert.deepEqual(loadConfig(VALID_ENV).xmanager, { port: 3000, apiKey: null });
+    assert.deepEqual(loadConfig({ ...VALID_ENV, XMANAGER_INTERNAL_PORT: '3010', XMANAGER_APIKEY: ' k1 ' }).xmanager, { port: 3010, apiKey: 'k1' });
+    for (const p of ['0', '70000', 'abc']) assert.throws(() => loadConfig({ ...VALID_ENV, XMANAGER_INTERNAL_PORT: p }), /XMANAGER_INTERNAL_PORT/);
+});
+
 test('loadConfig: reporta TODAS las variables obligatorias faltantes', () => {
     assert.throws(() => loadConfig({}), (e: unknown) => {
         assert.ok(e instanceof ConfigError);

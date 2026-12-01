@@ -52,10 +52,17 @@ export interface AppConfig {
     /** Semaphore UI + Skipper (REQ-2026-017 §5). Sin credenciales, todo preflight queda bloqueado (fail-closed). */
     semaphore: SemaphoreConfig;
     skipper: SkipperConfig;
+    /** xManager de cada cabecera (REQ-2026-021). Sin apiKey, diagnóstico y reinicio de canales quedan cerrados (fail-closed). */
+    xmanager: XManagerConfig;
     /** API M2M / MCP xRoster (REQ-2026-020). Sin token → /api/m2m/v1/* responde 503 (fail-closed). */
     m2mToken: string | null;
     /** Variables SEMAPHORE_TEMPLATE_* para overrides del catálogo declarativo. */
     releaseTemplateEnv: Record<string, string | undefined>;
+}
+
+export interface XManagerConfig {
+    port: number;
+    apiKey: string | null;
 }
 
 export interface SemaphoreConfig {
@@ -202,6 +209,9 @@ export function loadConfig(env: Env): AppConfig {
     const templatesRaw = str('SEMAPHORE_ALLOWED_TEMPLATES').split(',').map((s) => s.trim()).filter(Boolean);
     if (templatesRaw.some((t) => !approved.includes(t))) problems.push(`SEMAPHORE_ALLOWED_TEMPLATES solo admite ${approved.join(', ')} (REQ-2026-017 §3)`);
 
+    const xmanagerPort = int('XMANAGER_INTERNAL_PORT', 3000, 1);
+    if (xmanagerPort > 65_535) problems.push('XMANAGER_INTERNAL_PORT debe ser un puerto válido (1..65535)');
+
     const cfg: AppConfig = {
         port: int('PORT', 3900, 0),
         webhookSecret,
@@ -255,6 +265,7 @@ export function loadConfig(env: Env): AppConfig {
             sessionSecret: opt('ROSTER_SESSION_SECRET'),
             cookieSecure: cookieSecure(str('ROSTER_COOKIE_SECURE'), str('NODE_ENV'))
         },
+        xmanager: { port: xmanagerPort, apiKey: opt('XMANAGER_APIKEY') },
         m2mToken: opt('XROSTER_M2M_TOKEN'),
         releaseTemplateEnv: Object.fromEntries(Object.entries(env).filter(([k]) => k.startsWith('SEMAPHORE_TEMPLATE_')))
     };

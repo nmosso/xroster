@@ -4,6 +4,8 @@
 import { randomUUID } from 'node:crypto';
 import type { RosterStore } from '../db/store';
 import { errorMessage, silentLogger, type Logger } from '../core/logger';
+import { assertPosition } from '../tools/ssh';
+import { isChannelId, isChannelSearch, type ChannelQuery } from '../tools/xmanagerClient';
 import { TOOL_CATALOG, toolCatalogMap, type ToolSpec } from './toolCatalog';
 import { isRoleId, type OrgDefinition, type RiskLevel } from './types';
 
@@ -61,6 +63,8 @@ export interface ToolContext<I = unknown> {
     toolId: string;
     input: I;
     approvalCode: string | null;
+    /** OVERRIDE explícito de Dirección al confirmar (p. ej. cooldown de reinicio de canal). */
+    humanOverride: boolean;
 }
 
 export type ToolHandler = (ctx: ToolContext) => Promise<unknown>;
@@ -71,6 +75,7 @@ export interface ApprovedAction {
     status: 'confirmed';
     agent_id: string;
     tool_id: string;
+    override?: boolean;
 }
 
 export interface ToolRegistryOptions {
@@ -133,7 +138,7 @@ export class ToolRegistry {
         const handler = this.handlers.get(toolId);
         if (!handler) throw new ToolNotImplementedError(toolId);
         this.audit(agentId, toolId, 'allowed', spec.minRiskLevel, 'ejecución L0');
-        return handler({ agentId, toolId, input, approvalCode: null });
+        return handler({ agentId, toolId, input, approvalCode: null, humanOverride: false });
     }
 
     /** Ejecución de una acción MEDIUM/HIGH ya confirmada por el Humano (uso exclusivo de RiskGate). */
@@ -145,7 +150,7 @@ export class ToolRegistry {
         const handler = this.handlers.get(toolId);
         if (!handler) throw new ToolNotImplementedError(toolId);
         this.audit(agentId, toolId, 'approved_execution', spec.minRiskLevel, 'ejecución tras confirmación humana', approval.code);
-        return handler({ agentId, toolId, input, approvalCode: approval.code });
+        return handler({ agentId, toolId, input, approvalCode: approval.code, humanOverride: approval.override === true });
     }
 
     private audit(agentId: string, toolId: string, outcome: ToolAuditOutcome, risk: RiskLevel | null, detail: string, approvalCode?: string): void {
@@ -163,6 +168,50 @@ export class ToolRegistry {
             this.logger.error('tool-registry: auditoría no registrada', { error: errorMessage(err) });
         }
     }
+}
+
+// ---------------- Canales vía xManager (REQ-2026-021) ----------------
+
+export const XMANAGER_DIAGNOSE_TOOL = 'xmanager_diagnose_channel';
+export const XMANAGER_RESTART_TOOL = 'xmanager_restart_channel';
+
+export interface ChannelRestartRequest {
+    position: string;
+    channelid: number;
+    reason: string;
+    humanOverride: boolean;
+}
+
+export interface XManagerToolHandlers {
+    diagnose: (position: string, query: ChannelQuery) => Promise<unknown>;
+    /** Responsable del cooldown de 15 min por (position, channelid). */
+    restart: (req: ChannelRestartRequest) => Promise<unknown>;
+}
+
+/** Único punto de alta de las tools xmanager_*: valida la entrada antes de llegar al handler. */
+export function registerXManagerTools(registry: Pick<ToolRegistry, 'register'>, h: XManagerToolHandlers): void {
+    const parse = (input: unknown): { position: string; fields: Record<string, unknown> } => {
+        const fields = (typeof input === 'object' && input !== null ? input : {}) as Record<string, unknown>;
+        const raw = fields['position'];
+        if (typeof raw !== 'string') throw new Error('position obligatoria (texto)');
+        return { position: String(assertPosition(raw)), fields };
+    };
+    registry.register(XMANAGER_DIAGNOSE_TOOL, async ({ input }) => {
+        const { position, fields } = parse(input);
+        const { channelid, q } = fields;
+        if (channelid !== undefined) {
+            if (!isChannelId(channelid)) throw new Error('channelid inválido');
+            return h.diagnose(position, { channelid });
+        }
+        if (!isChannelSearch(q)) throw new Error('q inválida (2..60 caracteres)');
+        return h.diagnose(position, { q });
+    });
+    registry.register(XMANAGER_RESTART_TOOL, async ({ input, humanOverride }) => {
+        const { position, fields } = parse(input);
+        const { channelid, reason } = fields;
+        if (!isChannelId(channelid)) throw new Error('channelid inválido');
+        return h.restart({ position, channelid, reason: typeof reason === 'string' ? reason : '', humanOverride });
+    });
 }
 
 /** Sink en memoria (tests / inspección). */

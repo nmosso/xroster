@@ -16,6 +16,11 @@ import { spawnRunner, type CommandRunner } from './tools/commandRunner';
 import { RedisMonitoringSource, type RedisLike } from './tools/monitoringSource';
 import { SshTool } from './tools/ssh';
 import { PlanningRepo } from './tools/planningRepo';
+import { XManagerClient } from './tools/xmanagerClient';
+import { RestartCooldown } from './core/restartCooldown';
+import { SupportTicketIntake } from './core/supportTickets';
+import { registerXManagerTools } from './org/toolRegistry';
+import { ChannelTriage, type RestartProposal } from './agents/channelTriage';
 import { Sentinel } from './agents/sentinel';
 import { Tank, parseServiceUnits } from './agents/tank';
 import { Shikamaru } from './agents/shikamaru';
@@ -52,6 +57,8 @@ export interface AppDeps {
     securityProbes?: SecurityProbes;
     /** Intervalo de polling de tareas de Semaphore (tests). */
     skipperPollMs?: number;
+    /** Espera previa al post-check de un canal reiniciado (tests); por defecto 20 s. */
+    postCheckDelayMs?: number;
     logger?: Logger;
     /** Directorio del SPA compilado; por defecto `dist/web` si contiene index.html; null lo desactiva. */
     webStaticDir?: string | null;
@@ -124,13 +131,24 @@ export function createApp(cfg: AppConfig, deps: AppDeps = {}): App {
         pollMs: cfg.sentinelPollMs, cooldownMs: cfg.sentinelAlertCooldownMs, stormThreshold: cfg.sentinelStormThreshold,
         notifyComponents: cfg.sentinelNotifyComponents, notifyReminders: cfg.sentinelNotifyReminders,
         vmGraceMs: cfg.sentinelVmGraceMs, irdGraceMs: cfg.sentinelIrdGraceMs,
-        workOrders: orgCore.workOrders
+        workOrders: orgCore.workOrders, channels: new ChannelTriage({
+            tenants, registry: orgCore.registry, logger, propose: (r): Promise<RestartProposal> => tank.proposeChannelRestart(r)
+        })
     });
+    // REQ-2026-021: canales vía xManager. Las tools xmanager_* son la única vía hacia el cliente (RBAC + Risk Gate + cooldown).
+    const xmanager = new XManagerClient({ apiKey: cfg.xmanager.apiKey, port: cfg.xmanager.port, fetchImpl });
     const tank = new Tank({
+        channelOps: {
+            registry: orgCore.registry, riskGate: orgCore.riskGate, riskApprovals: orgCore.stores.riskApprovals, client: xmanager,
+            cooldown: new RestartCooldown({ store }), postCheckDelayMs: deps.postCheckDelayMs,
+            notify: (text) => messenger.sendText(cfg.commandGroupId, text)
+        },
         tenants, monitoring, approvals, router, fetchImpl, logger,
         ssh: new SshTool({ runner, user: cfg.sshUser, keyPath: cfg.sshKeyPath, timeoutMs: cfg.sshTimeoutMs }),
         serviceUnits: parseServiceUnits(cfg.tankServiceUnits ?? undefined)
     });
+    registerXManagerTools(orgCore.registry, { diagnose: (position, query) => xmanager.diagnose(position, query), restart: (r) => tank.restartChannel(r) });
+    const supportTickets = new SupportTicketIntake({ store, logger, attend: (t) => sentinel.attendTicket(t) });
     const repo = new PlanningRepo({
         runner, localDir: cfg.xplanningLocalDir, repoUrl: cfg.xplanningRepoUrl, branch: cfg.xplanningBranch,
         ...(cfg.xplanningGitToken ? { token: cfg.xplanningGitToken } : {})
@@ -197,7 +215,9 @@ export function createApp(cfg: AppConfig, deps: AppDeps = {}): App {
         logger.warn('cpanel-roster deshabilitado: falta ROSTER_WEB_PASSWORD o ROSTER_SESSION_SECRET (/api/* responde 503)');
     }
     const staticDir = deps.webStaticDir !== undefined ? deps.webStaticDir : (existsSync(join(DEFAULT_WEB_DIR, 'index.html')) ? DEFAULT_WEB_DIR : null);
-    const server = createServer({ secret: cfg.webhookSecret, onMessage: (p) => jarvis.handle(p), api, apiV2, apiM2m, staticDir, logger });
+    const server = createServer({
+        secret: cfg.webhookSecret, onMessage: (p) => jarvis.handle(p), onSupportTicket: (t) => supportTickets.accept(t), api, apiV2, apiM2m, staticDir, logger
+    });
 
     let stopping: Promise<void> | null = null;
 
@@ -218,6 +238,7 @@ export function createApp(cfg: AppConfig, deps: AppDeps = {}): App {
         stop() {
             stopping ??= (async () => {
                 await sentinel.stop();
+                await tank.stop();
                 await orgCore.stop();
                 if (server.listening) {
                     const closed = new Promise<void>((r) => server.close(() => r()));

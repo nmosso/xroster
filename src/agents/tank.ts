@@ -1,14 +1,21 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import type { Approval } from '../db/store';
 import type { TenantRecord, TenantsLookup } from '../db/tenantsRepo';
 import type { ApprovalManager } from '../core/approvals';
 import { COMPONENT_LABEL, evaluateSnapshot, type ComponentHealth, type NodeName } from '../core/health';
-import type { AgentRequest, SpecialistAgent } from '../core/jarvis';
+import { SIGNATURES, type AgentRequest, type SpecialistAgent } from '../core/jarvis';
 import { errorMessage, silentLogger, type Logger } from '../core/logger';
-import { MAX_TOOL_OUTPUT_CHARS, truncate } from '../core/text';
+import type { RestartCooldown } from '../core/restartCooldown';
+import { MAX_TOOL_OUTPUT_CHARS, neutralize, safeLine, truncate } from '../core/text';
+import type { RiskApprovalStore } from '../org/riskApprovalStore';
+import type { RiskAnalysis, RiskGate } from '../org/riskGate';
+import { XMANAGER_DIAGNOSE_TOOL, XMANAGER_RESTART_TOOL, type ChannelRestartRequest, type ToolRegistry } from '../org/toolRegistry';
 import { ProviderError, type ProviderRouter } from '../providers/providerRouter';
 import { readIrd, type IrdReading } from '../tools/ird';
 import type { MonitoringSource } from '../tools/monitoringSource';
 import { assertPosition, assertUnit, nodeTargets, type SshResult, type SshTool } from '../tools/ssh';
+import { XManagerError, type ChannelDiagnosis, type XManagerClient } from '../tools/xmanagerClient';
+import { streamLabel, type RestartProposal, type RestartProposalRequest } from './channelTriage';
 
 /** Catálogo cerrado L1 (RF-08). Nada fuera de esta lista puede reiniciarse. */
 export const ALLOWED_RESTART_SERVICES = ['xmanager', 'multicast', 'streamer'] as const;
@@ -47,6 +54,24 @@ const DIAGNOSE_SYSTEM = [
     'No inventes datos ni propongas comandos destructivos. Usá términos neutros: "Servidor de Streaming" para el streamer.'
 ].join(' ');
 
+/** RF-07 (REQ-2026-021): espera antes de re-diagnosticar un canal reiniciado. */
+export const POST_CHECK_DELAY_MS = 20_000;
+const PENDING_LOOKUP = 200;
+/** Rechazos de xManager previos a cualquier efecto: el reinicio consta como NO ejecutado. */
+const REJECTED_STATUS: ReadonlySet<number> = new Set([400, 401, 403, 404, 409]);
+
+/** Reinicio de canales vía xManager (REQ-2026-021). */
+export interface TankChannelOps {
+    registry: Pick<ToolRegistry, 'authorize' | 'invoke'>;
+    riskGate: Pick<RiskGate, 'execute'>;
+    riskApprovals: Pick<RiskApprovalStore, 'list'>;
+    client: Pick<XManagerClient, 'restart'>;
+    cooldown: RestartCooldown;
+    /** Envío al War Room. */
+    notify: (text: string) => Promise<void>;
+    postCheckDelayMs?: number;
+}
+
 export interface TankOptions {
     tenants: TenantsLookup;
     monitoring: MonitoringSource;
@@ -55,6 +80,7 @@ export interface TankOptions {
     router?: ProviderRouter;
     fetchImpl?: typeof fetch;
     serviceUnits?: ServiceUnits;
+    channelOps?: TankChannelOps;
     clock?: () => Date;
     logger?: Logger;
 }
@@ -73,6 +99,8 @@ export class Tank implements SpecialistAgent {
     readonly name = 'tank' as const;
     private readonly units: ServiceUnits;
     private readonly logger: Logger;
+    private readonly stopping = new AbortController();
+    private readonly postChecks = new Set<Promise<void>>();
 
     constructor(private readonly o: TankOptions) {
         this.units = o.serviceUnits ?? DEFAULT_UNITS;
@@ -234,6 +262,102 @@ export class Tank implements SpecialistAgent {
         const state = check.timedOut ? 'timeout' : (check.output.trim().split('\n').pop() ?? 'desconocido');
         return `🔄 ${service} reiniciado en ${position} [${target.host}:${target.port}] · post-check: ${state}`;
     }
+
+    // ---------------- L1: reinicio de 1 canal vía xManager (REQ-2026-021) ----------------
+
+    private channelOps(): TankChannelOps {
+        if (!this.o.channelOps) throw new Error('reinicio de canales no configurado');
+        return this.o.channelOps;
+    }
+
+    private now(): Date {
+        return this.o.clock?.() ?? new Date();
+    }
+
+    /** RF-04: solicitud L1 en el Risk Gate (RK-, TTL 5 min). No ejecuta nada; una propuesta vigente del mismo canal se reutiliza. */
+    async proposeChannelRestart(r: RestartProposalRequest): Promise<RestartProposal> {
+        const ops = this.channelOps();
+        ops.registry.authorize('tank', 'risk.request_approval');
+        const position = String(assertPosition(r.position));
+        const now = this.now().getTime();
+        const cooldownRemainingMs = await ops.cooldown.remainingMs(position, r.channelid);
+        const live = (await ops.riskApprovals.list({ status: 'pending', limit: PENDING_LOOKUP })).find((a) =>
+            a.expires_at.getTime() > now && a.tool_id === XMANAGER_RESTART_TOOL && a.action_payload['position'] === position && a.action_payload['channelid'] === r.channelid);
+        if (live) return { code: live.code, expiresInMs: live.expires_at.getTime() - now, cooldownRemainingMs, reused: true };
+        const res = await ops.riskGate.execute({
+            agentId: 'tank', toolId: XMANAGER_RESTART_TOOL, analysis: channelRestartAnalysis(r.channelid, position),
+            summary: neutralize(`Reiniciar canal ${r.name} (channelid ${r.channelid}) en ${r.tenantLabel} — ${r.reason}`),
+            input: {
+                position, channelid: r.channelid, name: r.name, reason: r.reason,
+                rollback_plan: `Si el post-check no da OK: no reintentar y escalar a intervención humana sobre ${position}.`
+            }
+        });
+        if (res.status !== 'awaiting_approval') throw new Error('el reinicio no puede ejecutarse sin aprobación');
+        return { code: res.approval.code, expiresInMs: res.approval.expires_at.getTime() - now, cooldownRemainingMs, reused: false };
+    }
+
+    /**
+     * Handler de `xmanager_restart_channel` (solo tras CONFIRMAR). Valida cooldown (RF-06), despacha el reinicio (RF-05) y agenda el
+     * post-check (RF-07) en segundo plano: la respuesta al CONFIRMAR no espera los 20 s y el resultado siempre llega al War Room.
+     */
+    async restartChannel(r: ChannelRestartRequest): Promise<string> {
+        const ops = this.channelOps();
+        const claim = await ops.cooldown.acquire(r.position, r.channelid, { override: r.humanOverride });
+        let name: string;
+        try {
+            ({ name } = await ops.client.restart(r.position, r.channelid, { reason: r.reason }));
+        } catch (err) {
+            const rejected = err instanceof XManagerError
+                && (err.kind === 'not_configured' || err.kind === 'invalid_input' || (err.kind === 'http' && REJECTED_STATUS.has(err.status ?? 0)));
+            if (!rejected) {
+                throw new Error(`${errorMessage(err)}. Resultado incierto: no se reintenta. Verificar con @Sentinel diagnosticar ${r.position} ${r.channelid}`);
+            }
+            await claim.rollback().catch((e: unknown) => this.logger.error('Tank: cooldown no revertido', { position: r.position, channelid: r.channelid, error: errorMessage(e) }));
+            throw new Error(`${errorMessage(err)}. El canal no se reinició.`);
+        }
+        const delayMs = ops.postCheckDelayMs ?? POST_CHECK_DELAY_MS;
+        const check = this.postCheck(ops, r, `${name} (channelid ${r.channelid}) en ${r.position}`, delayMs)
+            .catch((err: unknown) => this.logger.error('Tank: post-check no informado', { position: r.position, channelid: r.channelid, error: errorMessage(err) }))
+            .finally(() => this.postChecks.delete(check));
+        this.postChecks.add(check);
+        return `🔄 Reinicio despachado: ${name} (channelid ${r.channelid}) en ${r.position}. Verificación automática en ${Math.round(delayMs / 1000)} s.`;
+    }
+
+    private async postCheck(ops: TankChannelOps, r: ChannelRestartRequest, label: string, delayMs: number): Promise<void> {
+        const report = (text: string): Promise<void> => ops.notify(neutralize(`${SIGNATURES.tank}\n${text}`));
+        try {
+            await delay(delayMs, undefined, { signal: this.stopping.signal });
+        } catch {
+            await report(`⚠️ Verificación interrumpida por cierre de xRoster: ${label} fue reiniciado y falta verificarlo. Usá @Sentinel diagnosticar ${r.position} ${r.channelid}`);
+            return;
+        }
+        let d: ChannelDiagnosis;
+        try {
+            d = await ops.registry.invoke('tank', XMANAGER_DIAGNOSE_TOOL, { position: r.position, channelid: r.channelid }) as ChannelDiagnosis;
+        } catch (err) {
+            await report(`🔴 STILL_DOWN · ${label} — no se pudo verificar el post-check (${safeLine(errorMessage(err))}). Se trata como caído: requiere intervención humana. No se reintenta.`);
+            return;
+        }
+        const m = d.matches.find((x) => x.channelid === r.channelid);
+        if (m?.diagnosis === 'OK') await report(`✅ RECOVERED · ${label} — ${streamLabel(m)}`);
+        else await report(`🔴 STILL_DOWN · ${label} — ${m ? `${m.diagnosis} · ${streamLabel(m)}` : 'el canal ya no figura en el post-check'}. Requiere intervención humana. No se reintenta.`);
+    }
+
+    /** Shutdown: corta las esperas de post-check y deja constancia en el War Room de lo que falta verificar. */
+    async stop(): Promise<void> {
+        this.stopping.abort();
+        await Promise.allSettled([...this.postChecks]);
+    }
+}
+
+function channelRestartAnalysis(channelid: number, position: string): RiskAnalysis {
+    return {
+        impact: { level: 'MEDIUM', note: `corte momentáneo de 1 canal (${channelid}) que ya figura caído` },
+        reversibility: { level: 'LOW', note: 'el reinicio no modifica configuración ni datos' },
+        exposure: { level: 'LOW', note: `alcance: un canal de un tenant (${position})` },
+        security: { level: 'LOW', note: 'sin cambios de credenciales, puertos ni permisos' },
+        budget: { level: 'LOW', note: 'sin consumo LLM' }
+    };
 }
 
 /** Resume la salida de `uptime; df -h /; free -m; systemctl is-active` en una línea. */

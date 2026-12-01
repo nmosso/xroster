@@ -16,6 +16,8 @@ allowed_tools:
   - xdevices.read_status
   - ssh.xworker_action
   - xdevices.atomic_action
+  - xmanager_diagnose_channel
+  - xmanager_restart_channel
   - wo.list
   - wo.comment
   - wo.update_status

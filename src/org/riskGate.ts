@@ -57,7 +57,7 @@ export interface HumanDecision {
     /** Identificador del operador humano (nunca un funcionario digital). */
     decidedBy: string;
     channel: 'whatsapp' | 'cpanel' | 'm2m';
-    /** Requerido para confirmar sobre un VETO de Cerverus. */
+    /** OVERRIDE explícito: requerido sobre un VETO de Cerverus; la tool lo recibe como `humanOverride` (p. ej. cooldown de REQ-2026-021 RF-06). */
     overrideVeto?: boolean;
 }
 
@@ -185,7 +185,9 @@ export class RiskGate {
         if (!won) return { code, outcome: 'not_pending', approval: await this.opts.store.get(code) };
         try {
             const result = await this.opts.registry.executeApproved(a.agent_id, a.tool_id, a.action_payload, {
-                code, status: 'confirmed', agent_id: a.agent_id, tool_id: a.tool_id
+                code, status: 'confirmed', agent_id: a.agent_id, tool_id: a.tool_id,
+                // Solo Dirección por sus canales interactivos: un cliente M2M no puede levantar salvaguardas de una tool.
+                override: d.overrideVeto === true && d.channel !== 'm2m'
             });
             return { code, outcome: 'executed', result: typeof result === 'string' ? result : JSON.stringify(result ?? null), approval: await this.opts.store.get(code) };
         } catch (err) {

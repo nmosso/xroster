@@ -18,3 +18,9 @@ export const NEUTRAL_TERM = 'Servidor de Streaming';
 export function neutralize(text: string): string {
     return text.replace(NEUTRAL_PATTERN, NEUTRAL_TERM);
 }
+
+/** Dato externo para el War Room: una línea acotada, neutral y sin marcas de formato de WhatsApp (que además ocultarían el término). */
+export function safeLine(text: string, max = 160): string {
+    const t = neutralize(text.replace(/[*_~`]/g, ' ').replace(/\s+/g, ' ').trim());
+    return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+}

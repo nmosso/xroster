@@ -3,10 +3,11 @@ import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { parseWebhookPayload, type WebhookPayload } from './core/webhook';
+import { parseSupportTicket, parseWebhookPayload, type SupportTicket, type WebhookPayload } from './core/webhook';
 import { errorMessage, silentLogger, type Logger } from './core/logger';
 
 export const WEBHOOK_PATH = '/internal/whatsapp/webhook';
+export const SUPPORT_TICKET_PATH = '/internal/support-ticket';
 const DEFAULT_MAX_BODY = 256 * 1024;
 
 export type HttpHandler = (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void>;
@@ -15,6 +16,8 @@ export interface ServerOptions {
     secret: string;
     /** Procesamiento asíncrono del mensaje; la respuesta HTTP no lo espera (xBackend tiene timeout de 3 s). */
     onMessage: (payload: WebhookPayload) => Promise<unknown>;
+    /** Reclama el ticket (idempotente por ticket_id) y lo atiende de forma asíncrona (REQ-2026-021 §6.1). Sin handler → 404. */
+    onSupportTicket?: (ticket: SupportTicket) => Promise<{ duplicate: boolean }>;
     /** API web de cpanel-roster (`/api/*`). Sin handler → 404. */
     api?: HttpHandler;
     /** API v2 de lectura del núcleo organizacional (`/api/v2/*`, REQ-2026-014 §6). Sin handler → la atiende `api`. */
@@ -164,7 +167,8 @@ export function createServer(opts: ServerOptions): http.Server {
             });
             return;
         }
-        if (req.method !== 'POST' || path !== WEBHOOK_PATH) {
+        const onSupportTicket = path === SUPPORT_TICKET_PATH ? opts.onSupportTicket : undefined;
+        if (req.method !== 'POST' || (path !== WEBHOOK_PATH && !onSupportTicket)) {
             send(res, 404, { error: 'not_found' });
             return;
         }
@@ -193,6 +197,21 @@ export function createServer(opts: ServerOptions): http.Server {
                 parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
             } catch {
                 send(res, 400, { error: 'invalid_json' });
+                return;
+            }
+            if (onSupportTicket) {
+                const ticket = parseSupportTicket(parsed);
+                if (!ticket) {
+                    send(res, 400, { error: 'invalid_payload' });
+                    return;
+                }
+                onSupportTicket(ticket).then(
+                    ({ duplicate }) => send(res, duplicate ? 200 : 202, { accepted: true, duplicate }),
+                    (err: unknown) => {
+                        logger.error('support-ticket no reclamado', { ticket_id: ticket.ticket_id, error: errorMessage(err) });
+                        send(res, 503, { error: 'unavailable' });
+                    }
+                );
                 return;
             }
             const payload = parseWebhookPayload(parsed);
