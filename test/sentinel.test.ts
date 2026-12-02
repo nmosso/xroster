@@ -369,16 +369,31 @@ test('fallo al notificar: no marca last_notified_at para reintentar en el próxi
 
 test('start/stop: polling periódico sin solapamiento', async () => {
     const t = setup();
+    // Sin ventana fija: bajo carga (suite completa en paralelo) los timers se demoran. Se mide el solapamiento directamente.
     let ticks = 0;
+    let inFlight = 0;
+    let maxInFlight = 0;
     const s = new Sentinel({
-        store: t.store, source: { async listSnapshots() { ticks++; await new Promise((r) => setTimeout(r, 30)); return []; }, async getSnapshot() { return null; } },
+        store: t.store,
+        source: {
+            async listSnapshots() {
+                ticks++;
+                maxInFlight = Math.max(maxInFlight, ++inFlight);
+                await new Promise((r) => setTimeout(r, 30));
+                inFlight--;
+                return [];
+            },
+            async getSnapshot() { return null; }
+        },
         notify: async () => {}, cooldownMs: 1, stormThreshold: 3, pollMs: 10
     });
     s.start();
-    await new Promise((r) => setTimeout(r, 120));
+    const deadline = Date.now() + 5000;
+    while (ticks < 3 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
     await s.stop();
     const after = ticks;
-    assert.ok(after >= 2 && after <= 5, `ticks=${after}`);
+    assert.ok(after >= 3, `ticks=${after}`);
+    assert.equal(maxInFlight, 1, 'sin solapamiento: nunca dos ciclos a la vez');
     await new Promise((r) => setTimeout(r, 50));
     assert.equal(ticks, after, 'stop detiene el polling');
 });

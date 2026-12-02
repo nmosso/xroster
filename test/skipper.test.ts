@@ -15,7 +15,8 @@ import { fixedClock } from './helpers';
 const FORBIDDEN = ['as', 'tra'].join('');
 const HUMAN = { decidedBy: 'director', channel: 'cpanel' as const };
 const ROLLBACK = 'Redesplegar la versión previa con el template 13 y verificar salud';
-const ALLOWED = [9, 10, 11, 12, 13, 14, 15];
+/** Inventario aprobado del stack xManager; 12 (Proxmox Iptables) y 14 (xServerSQL) quedaron fuera del alcance de Skipper. */
+const ALLOWED = [9, 10, 11, 13, 15];
 
 async function setup(o: { dryRun?: boolean; taskTimeoutMs?: number } = {}) {
     const clock = fixedClock('2026-11-30T12:00:00Z');
@@ -99,7 +100,8 @@ test('RF-01/RF-02: preflight fallido → blocked con evidencia en el timeline, s
     const t = await setup();
     t.http.active = [{ id: 77, template_id: 9, status: 'running' }];
     const cases: [Record<string, unknown>, RegExp][] = [
-        [{ project_id: 2, template_id: 3 }, /project_id/], [{ template_id: 99 }, /template_id/], [{ rollback_plan: '' }, /rollback_plan/],
+        [{ project_id: 2, template_id: 3 }, /project_id/], [{ template_id: 99 }, /template_id/], [{ template_id: 12 }, /template_id/], [{ template_id: 14 }, /template_id/],
+        [{ rollback_template_id: 14 }, /rollback_template_id/], [{ rollback_plan: '' }, /rollback_plan/],
         [{ sql_preview: 'DROP TABLE public.x' }, /SQL destructivo/], [{ template_id: 9 }, /tarea 77/]
     ];
     for (const [over, re] of cases) {
@@ -126,16 +128,18 @@ test('RF-03: preflight OK → HIGH con ficha completa, dictamen automático, awa
     assert.match(t.sent[0]!, new RegExp(`Jarvis[\\s\\S]*${rk.code}.*HIGH[\\s\\S]*${wo.code}[\\s\\S]*PASS`));
 });
 
-test('Cerverus: énfasis en Proxmox Iptables [12] y flota completa [10, 11]; template ajeno al inventario → veto', async () => {
+test('Cerverus: énfasis en flota completa [10, 11]; template ajeno al inventario o retirado (12, 14) → veto', async () => {
     const t = await setup();
-    for (const [template_id, re] of [[12, /firewall/], [10, /flota completa/], [11, /flota completa/]] as const) {
+    for (const template_id of [10, 11]) {
         const { rk } = await t.proposed({ template_id });
         assert.equal(rk.security_review?.verdict, 'PASS_WITH_NOTES', String(template_id));
-        assert.match((rk.security_review?.findings ?? []).join(), re);
+        assert.match((rk.security_review?.findings ?? []).join(), /flota completa/);
     }
-    const r = await t.core.riskGate.execute({ agentId: 'skipper', toolId: 'deploy.execute', summary: 'x', input: { template_id: 99, rollback_plan: ROLLBACK },
-        analysis: Object.fromEntries(['impact', 'reversibility', 'exposure', 'security', 'budget'].map((d) => [d, { level: 'LOW', note: '' }])) as never });
-    assert.equal(r.status === 'awaiting_approval' && r.approval.security_review?.verdict, 'VETO_REQUIRES_HUMAN_OVERRIDE');
+    for (const template_id of [99, 12, 14]) {
+        const r = await t.core.riskGate.execute({ agentId: 'skipper', toolId: 'deploy.execute', summary: 'x', input: { template_id, rollback_plan: ROLLBACK },
+            analysis: Object.fromEntries(['impact', 'reversibility', 'exposure', 'security', 'budget'].map((d) => [d, { level: 'LOW', note: '' }])) as never });
+        assert.equal(r.status === 'awaiting_approval' && r.approval.security_review?.verdict, 'VETO_REQUIRES_HUMAN_OVERRIDE', String(template_id));
+    }
 });
 
 test('RF-03: sin dictamen no se ejecuta; con VETO exige overrideVeto', async () => {
@@ -252,23 +256,23 @@ test('sin rollback_template_id: P0 igual, sin solicitud; con solo previous_ref s
 
 test('rollback aprobado OK → ejecuta, cierra la orden cancelled con motivo y asienta el corte', async () => {
     const t = await setup();
-    const { wo, rk } = await t.proposed({ rollback_template_id: 14, smoke_test_url: 'http://app/health' });
+    const { wo, rk } = await t.proposed({ rollback_template_id: 10, smoke_test_url: 'http://app/health' });
     t.http.statuses = ['error'];
     await t.core.riskGate.confirm(rk.code, HUMAN);
     t.http.statuses = ['error', 'success']; // la tarea fallida ya terminó; luego el rollback
     const rb = (await t.rollbackOf(wo))!;
     const r = await t.core.riskGate.confirm(rb.code, HUMAN);
     assert.equal(r.outcome, 'executed', r.result);
-    assert.equal(t.http.posts[1]?.['template_id'], 14);
+    assert.equal(t.http.posts[1]?.['template_id'], 10);
     const { order, events } = await t.detail(wo.code);
     assert.equal(order.status, 'cancelled');
     assert.match(String(events.at(-1)!.details['reason']), new RegExp(rb.code));
-    assert.deepEqual([(await t.flag())?.kind, (await t.flag())?.template_id], ['rollback', 14]);
+    assert.deepEqual([(await t.flag())?.kind, (await t.flag())?.template_id], ['rollback', 10]);
 });
 
 test('rollback: no se dispara mientras la tarea fallida siga activa en Semaphore', async () => {
     const t = await setup({ taskTimeoutMs: 3000 });
-    const { wo, rk } = await t.proposed({ rollback_template_id: 14 });
+    const { wo, rk } = await t.proposed({ rollback_template_id: 10 });
     t.http.statuses = ['running'];
     await t.core.riskGate.confirm(rk.code, HUMAN);
     const r = await t.core.riskGate.confirm((await t.rollbackOf(wo))!.code, HUMAN);
@@ -280,7 +284,7 @@ test('rollback: no se dispara mientras la tarea fallida siga activa en Semaphore
 
 test('rollback fallido → blocked + P0, sin encadenar otro rollback', async () => {
     const t = await setup();
-    const { wo, rk } = await t.proposed({ rollback_template_id: 14 });
+    const { wo, rk } = await t.proposed({ rollback_template_id: 10 });
     t.http.statuses = ['error'];
     await t.core.riskGate.confirm(rk.code, HUMAN);
     const before = (await t.risks()).length;

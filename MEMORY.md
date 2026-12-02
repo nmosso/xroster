@@ -3,8 +3,8 @@
 | Metadato | Detalle |
 | :--- | :--- |
 | **Spec** | `REQ-2026-012`/`013` (Fase 1) · `REQ-2026-014..017` (Olas 1-4) · `REQ-2026-020` (Skipper + MCP) · `REQ-2026-021` (Piloto xManager) |
-| **Estado** | **xRoster v2 + REQ-2026-020 + REQ-2026-021 TERMINADOS en código** · `tsc --noEmit` limpio · `npm test` **712/712** |
-| **Última actualización** | 2026-12-01 |
+| **Estado** | **xRoster v2 + REQ-2026-020 + REQ-2026-021 TERMINADOS en código** · `tsc --noEmit` limpio · `npm test` **713/713** |
+| **Última actualización** | 2026-12-02 (Skipper acotado al stack xManager) |
 | **Pendiente fuera de este repo** | T-01 Fase 1 (forward en `xBackend`) · actualizar `Planning-X/Memory/INDEX.md` |
 
 ## 1. Qué es
@@ -116,16 +116,23 @@ test/*.test.ts (npm test) · test/sql/*.test.ts (npm run test:sql, requiere TEST
   `riskGate.onHighRisk`; si falla, queda sin dictamen y no se confirma. Los findings nombran la ruta, nunca el secreto.
 - **Shikamaru:** commit asentado en `shikamaru_last_sync`; headroom lo dispara Axelrod (hourly) con Claude <40% en todas las ventanas.
 ## 3e. Decisiones v2 — Ola 4 (REQ-2026-017) · cero tablas, cero deps, cero llaves SSH
-- **Whitelist doble:** proyecto 1 y templates 9..15 en `APPROVED_TEMPLATES`; el entorno solo acota (`ConfigError` si amplía). Sin token = blocked.
+- **Whitelist doble:** proyecto 1 y templates 9, 10, 11, 13, 15 en `APPROVED_TEMPLATES`; el entorno solo acota (`ConfigError` si amplía). Sin token = blocked.
 - **Orden de release** (`payload.kind='release'`): `project_id`, `template_id`, `rollback_plan` obligatorios; opcionales `rollback_template_id`,
   `previous_ref`, `git_branch`, `limit`, `debug`, `smoke_test_url`, `sql_preview`, `arguments` (se audita, no viaja a Semaphore).
 - **Ejecución:** el handler exige RK confirmada + dictamen, revalida preflight y bloquea por template en proceso. Dry-run si la config **o**
   lo aprobado lo dicen. Estado desconocido de Semaphore = tarea activa. La salida conserva el final (≤4000) sin credenciales ni ANSI.
 - **Contingencia:** blocked + P0 + `deploy.rollback` HIGH (nunca automático; espera a que la tarea fallida termine). Rechazo 4xx del disparo
-  o preflight = sin rollback. Rollback OK → orden `cancelled` con motivo. Cerverus marca [12] red y [10, 11] flota por sí mismo.
+  o preflight = sin rollback. Rollback OK → orden `cancelled` con motivo. Cerverus marca [10, 11] flota por sí mismo.
 - **Interacción v2 (2026-12-01):** `releaseOrders.ts` es la única alta de releases (WhatsApp `@Skipper deploy <id> <rollback>` y `POST /api/v2/releases`):
   crea la WO como `jarvis` con `requested_by`/`channel` (nunca `source`: Atlas lo usa para cerrar) y no ejecuta nada; `deploy` solo al inicio del texto.
   `CONFIRMAR|CANCELAR RK-` → RiskGate (`decidedBy` = teléfono); `OVERRIDE` supera un veto, no la falta de dictamen. Overview lee org + staff_profiles.
+## 3f. Alcance de Skipper (2026-12-02): SOLO stack xManager
+- `org/release_catalog.yaml` = `xclientsql` (9/11) → `xmanager` (13/10) → `cpanel-client` (null, `SEMAPHORE_TEMPLATE_CPANEL_CLIENT`). xBackend, xServerSQL,
+  backup_xserversql, cpanel-admin y proxmox-iptables se despliegan **por IA o manualmente** (planner → `unknown_target`).
+- `RETIRED_TEMPLATES` {12 Proxmox Iptables, 14 xServerSQL}: nunca se disparan (`isTemplateEnabled`), ni se reasignan en el catálogo, ni en legacy.
+- `.env` viejo no rompe el arranque: `LEGACY_TEMPLATE_ENVS` (5 `SEMAPHORE_TEMPLATE_*`) → `catalog.ignoredEnv`; 12/14 en `SEMAPHORE_ALLOWED_TEMPLATES` →
+  `cfg.ignoredLegacyEnv`; `app.ts` avisa por `logger.warn`. Otra `SEMAPHORE_TEMPLATE_*` desconocida sigue abortando. Solo-12/14 → whitelist vacía.
+- Backup preventivo + `smoke_test_url` siguen genéricos (satélites): tests con `BACKUP_SATELLITES` de `test/helpers.ts`.
 ## 4. Operación
 - Entorno: `cp .env.example ../.env.roster` (fuera de git; compose `env_file`; `src/index.ts` lo lee desde `cwd`,
   override `XROSTER_ENV_FILE`, sin pisar el entorno). Compose: `docker compose --env-file ../.env.roster up -d --build`.
@@ -134,10 +141,10 @@ test/*.test.ts (npm test) · test/sql/*.test.ts (npm run test:sql, requiere TEST
 - cpanel-roster: `ROSTER_WEB_USER/PASSWORD`, `ROSTER_SESSION_SECRET` (`openssl rand -hex 32`) y `ROSTER_COOKIE_SECURE` en
   `../.env.roster`. Nginx: `deploy/nginx-roster.xisrv.xyz.conf` → sites-available, `certbot --nginx -d roster.xisrv.xyz`, `nginx -t && reload`.
 ## 5. Verificación
-- 2026-12-01: `tsc --noEmit` (raíz, build y `web/`) → 0 errores · `npm test` → **712/712** (0 fail). Prohibido build local de `web/`.
+- 2026-12-02: `tsc --noEmit` (raíz y `web/`) → 0 errores · `npm test` → **713/713** · `npm run build` y `build:mcp` OK. Prohibido build local de `web/`.
 - **REQ-2026-020 (TERMINADA):** `org/release_catalog.yaml` + `releaseCatalog.ts` + `releasePlanner.ts`, Skipper multi-etapa, `/api/m2m/v1/*`, MCP `mcp/` (7 tools) y 4 playbooks `xAnsible/deploy/`.
 - **REQ-2026-021 (TERMINADA en código):** `tools/xmanagerClient.ts` (`8s` diagnose / `12s` restart), `POST /internal/support-ticket` (idempotente por `ticket_id`), `core/restartCooldown.ts` (15 min por `(pos, channelid)`, override `CONFIRMAR RK-… OVERRIDE`), `agents/channelTriage.ts` (`Sentinel` L0 + `@Sentinel diagnosticar` → `CONFIRMAR RK-` → `Tank` L1 + post-check 20 s). Env requeridos: `XMANAGER_APIKEY` y `XMANAGER_INTERNAL_PORT` (default `3000`).
 ## 6. Compromiso de completitud
 - [x] Olas 1-4 (`REQ-2026-014..017`), Skipper + MCP (`REQ-2026-020`) y Piloto Canales `xManager` (`REQ-2026-021`): código verificado.
-- [ ] Producción: configurar `XMANAGER_APIKEY`, `XMANAGER_INTERNAL_PORT`, `XROSTER_SUPPORT_WEBHOOK_URL` (`xBackend`), `SEMAPHORE_TEMPLATE_*`, `XROSTER_M2M_TOKEN`, `SEMAPHORE_API_TOKEN`, `CERVERUS_*`, `BUDGET_*`, probar en 1 cabecera piloto y subir `proxy_read_timeout` Nginx.
+- [ ] Producción: configurar `XMANAGER_APIKEY`, `XMANAGER_INTERNAL_PORT`, `XROSTER_SUPPORT_WEBHOOK_URL` (`xBackend`), `SEMAPHORE_TEMPLATE_CPANEL_CLIENT` (quitar las legadas y 12/14), `XROSTER_M2M_TOKEN`, `SEMAPHORE_API_TOKEN`, `CERVERUS_*`, `BUDGET_*`, probar en 1 cabecera piloto y subir `proxy_read_timeout` Nginx.
 - Regla: este archivo ≤150 líneas; consolidar en vez de acumular.

@@ -3,7 +3,7 @@ import { parseOwnerPhones } from './core/phone';
 import { COMPONENT_LABEL, type Component } from './core/health';
 import type { ProviderName } from './db/store';
 import { parseTlsHost } from './tools/securityProbes';
-import { APPROVED_PROJECT_ID, APPROVED_TEMPLATES } from './tools/semaphoreClient';
+import { APPROVED_PROJECT_ID, APPROVED_TEMPLATES, RETIRED_TEMPLATES } from './tools/semaphoreClient';
 
 export type ClaudeProviderMode = 'cli' | 'api';
 
@@ -58,6 +58,8 @@ export interface AppConfig {
     m2mToken: string | null;
     /** Variables SEMAPHORE_TEMPLATE_* para overrides del catálogo declarativo. */
     releaseTemplateEnv: Record<string, string | undefined>;
+    /** Configuración legada fuera del alcance de Skipper que se ignora (con aviso al arranque) en vez de abortar. */
+    ignoredLegacyEnv: string[];
 }
 
 export interface XManagerConfig {
@@ -206,7 +208,10 @@ export function loadConfig(env: Env): AppConfig {
     const semaphoreProjectId = int('SEMAPHORE_PROJECT_ID', APPROVED_PROJECT_ID, 1);
     if (semaphoreProjectId !== APPROVED_PROJECT_ID) problems.push(`SEMAPHORE_PROJECT_ID solo admite el proyecto aprobado ${APPROVED_PROJECT_ID} (REQ-2026-017 §3)`);
     const approved = Object.keys(APPROVED_TEMPLATES);
-    const templatesRaw = str('SEMAPHORE_ALLOWED_TEMPLATES').split(',').map((s) => s.trim()).filter(Boolean);
+    const templatesListed = str('SEMAPHORE_ALLOWED_TEMPLATES').split(',').map((s) => s.trim()).filter(Boolean);
+    // 12/14 (Proxmox Iptables, xServerSQL) salieron del alcance de Skipper: si quedaron en un .env viejo se ignoran, no abortan.
+    const retiredListed = [...new Set(templatesListed.filter((t) => Object.hasOwn(RETIRED_TEMPLATES, t)))];
+    const templatesRaw = templatesListed.filter((t) => !retiredListed.includes(t));
     if (templatesRaw.some((t) => !approved.includes(t))) problems.push(`SEMAPHORE_ALLOWED_TEMPLATES solo admite ${approved.join(', ')} (REQ-2026-017 §3)`);
 
     const xmanagerPort = int('XMANAGER_INTERNAL_PORT', 3000, 1);
@@ -251,7 +256,7 @@ export function loadConfig(env: Env): AppConfig {
         },
         semaphore: {
             url: semaphoreUrl, apiToken: opt('SEMAPHORE_API_TOKEN'), user: opt('SEMAPHORE_USER'), password: env['SEMAPHORE_PASSWORD'] || null,
-            projectId: semaphoreProjectId, allowedTemplates: [...new Set((templatesRaw.length > 0 ? templatesRaw : approved).map(Number))]
+            projectId: semaphoreProjectId, allowedTemplates: [...new Set((templatesListed.length > 0 ? templatesRaw : approved).map(Number))]
         },
         skipper: {
             dryRun: str('SKIPPER_DRY_RUN') !== 'false',
@@ -267,7 +272,8 @@ export function loadConfig(env: Env): AppConfig {
         },
         xmanager: { port: xmanagerPort, apiKey: opt('XMANAGER_APIKEY') },
         m2mToken: opt('XROSTER_M2M_TOKEN'),
-        releaseTemplateEnv: Object.fromEntries(Object.entries(env).filter(([k]) => k.startsWith('SEMAPHORE_TEMPLATE_')))
+        releaseTemplateEnv: Object.fromEntries(Object.entries(env).filter(([k]) => k.startsWith('SEMAPHORE_TEMPLATE_'))),
+        ignoredLegacyEnv: retiredListed.map((t) => `SEMAPHORE_ALLOWED_TEMPLATES=${t} (${RETIRED_TEMPLATES[Number(t)]})`)
     };
     if (problems.length > 0) throw new ConfigError(problems);
     return cfg;

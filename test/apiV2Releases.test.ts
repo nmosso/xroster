@@ -64,9 +64,9 @@ test('releases: 201 con la orden abierta para skipper y payload listo para prefl
     assert.equal(await h.core.workOrders.countOpen('skipper'), 1);
 });
 
-test('releases: título por defecto y opcionales vacíos se omiten; cada template 9..15 se admite', async () => {
+test('releases: título por defecto y opcionales vacíos se omiten; se admite cada template del stack xManager', async () => {
     const h = await harness();
-    for (const id of [9, 10, 11, 12, 13, 14, 15]) {
+    for (const id of [9, 10, 11, 13, 15]) {
         const res = await h.send({ ...RELEASE, template_id: id, title: '', smoke_test_url: '', message: '  ' });
         assert.equal(res.status, 201);
         const { work_order: wo } = (await res.json()) as Created;
@@ -78,7 +78,7 @@ test('releases: título por defecto y opcionales vacíos se omiten; cada templat
 test('releases: 400 con template fuera de whitelist, rollback vacío o campos inválidos; no crea nada', async () => {
     const h = await harness();
     const cases: [field: string, values: unknown[]][] = [
-        ['template_id', [8, 16, '13', 13.5, null, undefined]],
+        ['template_id', [8, 12, 14, 16, '13', 13.5, null, undefined]],
         ['rollback_plan', ['', '   ', 'n/a', 'ninguno', 5, undefined, 'x'.repeat(2001)]],
         ['title', [5, 'x'.repeat(201)]],
         ['smoke_test_url', [5, 'no-url', 'ftp://x/y', 'https://u:p@x/', `https://${FORBIDDEN}.example/h`]], // neutralizar la URL cambiaría el destino

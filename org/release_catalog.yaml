@@ -1,45 +1,12 @@
 # Catálogo declarativo de releases (REQ-2026-020 §5.1). Validado fail-fast al arranque por src/org/releaseCatalog.ts.
-# Proyecto satélite nuevo: basta una entrada con kind satellite, order >= 90 y su template_id (sin tocar TypeScript).
-# template_id null = todavía sin alta en Semaphore; se completa aquí o con la variable indicada en template_env.
+# Alcance de Skipper: exclusivamente stack xManager (xclientsql, xmanager Node.js y cpanel-client).
+# Los demás sistemas (xBackend, xServerSQL, cpanel-admin, etc.) se despliegan por IA o manualmente.
+# template_id null = todavía sin dar de alta en Semaphore; se completa aquí o con la variable indicada en template_env.
 
 version: 1
 project_id: 1
 
 projects:
-  - id: backup_xserversql
-    name: "Backup Preventivo xServerSQL"
-    kind: core
-    order: 10
-    playbook: "deploy/backup_xserversql.yml"
-    template_id: null
-    template_env: "SEMAPHORE_TEMPLATE_BACKUP_XSERVERSQL"
-    requires_db_backup: false
-    supports_tenant_limit: false
-    modes: [production]
-
-  - id: xserversql
-    name: "1: xServerSQL"
-    kind: core
-    order: 20
-    playbook: "_Functions/Migrations/deploy_xserver_sql.yml"
-    template_id: 14
-    template_env: "SEMAPHORE_TEMPLATE_XSERVERSQL"
-    requires_db_backup: true
-    supports_tenant_limit: false
-    modes: [production]
-
-  - id: xbackend
-    name: "Deploy xBackend"
-    kind: core
-    order: 30
-    playbook: "deploy/deploy_xbackend.yml"
-    template_id: null
-    template_env: "SEMAPHORE_TEMPLATE_XBACKEND"
-    requires_db_backup: true
-    supports_tenant_limit: false
-    smoke_test_url: "http://100.64.0.42:4880/debug/info"
-    modes: [production]
-
   - id: xclientsql
     name: "xClientSQL"
     kind: core
@@ -66,17 +33,6 @@ projects:
     supports_tenant_limit: true
     modes: [production]
 
-  - id: cpanel-admin
-    name: "Build & Deploy cpanel-admin (Remoto)"
-    kind: core
-    order: 60
-    playbook: "deploy/deploy_cpanel_admin.yml"
-    template_id: null
-    template_env: "SEMAPHORE_TEMPLATE_CPANEL_ADMIN"
-    requires_db_backup: false
-    supports_tenant_limit: false
-    modes: [production]
-
   - id: cpanel-client
     name: "Build & Deploy cpanel-client (Remoto)"
     kind: core
@@ -86,15 +42,4 @@ projects:
     template_env: "SEMAPHORE_TEMPLATE_CPANEL_CLIENT"
     requires_db_backup: false
     supports_tenant_limit: false
-    modes: [production]
-
-  - id: proxmox-iptables
-    name: "Proxmox Iptables"
-    kind: core
-    order: 80
-    playbook: "configs/proxmox/deploy_iptables.yml"
-    template_id: 12
-    template_env: "SEMAPHORE_TEMPLATE_PROXMOX_IPTABLES"
-    requires_db_backup: false
-    supports_tenant_limit: true
     modes: [production]

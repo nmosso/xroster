@@ -15,17 +15,21 @@ import { FLAG_PAUSED } from '../src/db/store';
 import { DeployTools } from '../src/tools/deployTools';
 import { SemaphoreClient, SemaphoreForbiddenTemplateError } from '../src/tools/semaphoreClient';
 import type { ProbeResult } from '../src/tools/securityProbes';
-import { fixedClock } from './helpers';
+import { BACKUP_SATELLITES, STACK_ORDER, fixedClock } from './helpers';
 
+// Catálogo del repo = stack xManager (xclientsql 11 → xmanager 10 → cpanel-client 19 en production). El backup preventivo (16),
+// el satélite con BD (17) y su smoke_test_url se ejercitan anexando BACKUP_SATELLITES: la lógica sigue siendo genérica.
 const FORBIDDEN = ['as', 'tra'].join('');
 const HUMAN = { decidedBy: 'director', channel: 'm2m' as const };
-const ROLLBACK = 'Restaurar el dump preventivo de xserverdb y revertir el commit en xBackend';
-const ALLOWED = [9, 10, 11, 12, 13, 14, 15];
+const ROLLBACK = 'Revertir xmanager y cpanel-client al tag anterior y reaplicar la migración inversa de xclientsql a mano';
+const ALLOWED = [9, 10, 11, 13, 15];
 const SOURCE = readFileSync(join(__dirname, '..', 'org', 'release_catalog.yaml'), 'utf8');
-const CATALOG = parseReleaseCatalog(SOURCE, {
-    SEMAPHORE_TEMPLATE_BACKUP_XSERVERSQL: '16', SEMAPHORE_TEMPLATE_XBACKEND: '17', SEMAPHORE_TEMPLATE_CPANEL_ADMIN: '18', SEMAPHORE_TEMPLATE_CPANEL_CLIENT: '19'
+const CATALOG = parseReleaseCatalog(SOURCE + BACKUP_SATELLITES, {
+    SEMAPHORE_TEMPLATE_CPANEL_CLIENT: '19', SEMAPHORE_TEMPLATE_BACKUP_XSERVERSQL: '16', SEMAPHORE_TEMPLATE_SAT_DB: '17'
 });
-const FULL = { mode: 'production', targets: ['xserversql', 'xbackend', 'cpanel-admin'], rollback_plan: ROLLBACK, git_branch: 'devel' };
+const FULL = { mode: 'production', targets: ['xclientsql', 'xmanager', 'cpanel-client'], rollback_plan: ROLLBACK, git_branch: 'devel' };
+/** Pipeline con backup inyectado y smoke: xclientsql (11) → backup_xserversql (16) → sat-db (17). */
+const WITH_DB = { targets: ['xclientsql', 'sat-db'] };
 
 async function setup(o: { dryRun?: boolean; allowed?: number[]; catalog?: typeof CATALOG | null; taskTimeoutMs?: number } = {}) {
     const clock = fixedClock('2026-12-01T12:00:00Z');
@@ -103,7 +107,7 @@ test('createPipelineOrder: persiste pasos, alcance y solicitante; texto neutrali
     const wo = await t.order({ message: `Ventana ${FORBIDDEN}`, previous_ref: 'v2.0' });
     assert.deepEqual([wo.assigned_to, wo.status, wo.payload['mode'], wo.payload['project_id'], wo.payload['channel'], wo.payload['requested_by'], wo.payload['template_id']],
         ['skipper', 'open', 'production', 1, 'm2m', 'ide:test', undefined]);
-    assert.deepEqual((wo.payload['steps'] as { template_id: number }[]).map((s) => s.template_id), [16, 14, 17, 18]);
+    assert.deepEqual((wo.payload['steps'] as { template_id: number }[]).map((s) => s.template_id), [11, 10, 19]);
     assert.doesNotMatch(JSON.stringify(wo), new RegExp(FORBIDDEN, 'i'));
 });
 
@@ -112,9 +116,12 @@ test('createPipelineOrder: plan inválido, rollback vacío o templates faltantes
     await assert.rejects(t.order({ mode: 'x' }), ReleasePlanError);
     for (const rollback_plan of ['', 'n/a', undefined, 5, 'x'.repeat(2001)]) await assert.rejects(t.order({ rollback_plan }), InvalidReleaseError);
     await assert.rejects(t.order({ message: 5 }), InvalidReleaseError);
-    const bare = parseReleaseCatalog(SOURCE, {});
+    const bare = parseReleaseCatalog(SOURCE + BACKUP_SATELLITES, {});
     await assert.rejects(createPipelineOrder(t.core.workOrders, bare, { requestedBy: 'x', channel: 'm2m' }, FULL),
-        (e: unknown) => e instanceof MissingTemplatesError && e.missing.map((m) => m.project_id).join() === 'backup_xserversql,xbackend,cpanel-admin');
+        (e: unknown) => e instanceof MissingTemplatesError && e.missing.map((m) => m.project_id).join() === 'cpanel-client');
+    await assert.rejects(createPipelineOrder(t.core.workOrders, bare, { requestedBy: 'x', channel: 'm2m' }, { ...FULL, ...WITH_DB }),
+        (e: unknown) => e instanceof MissingTemplatesError && e.missing.map((m) => m.project_id).join() === 'backup_xserversql,sat-db');
+    await assert.rejects(t.order({ targets: ['xbackend'] }), ReleasePlanError, 'fuera del alcance de Skipper');
     assert.equal((await t.core.workOrders.list({ limit: 10 })).length, 0);
 });
 
@@ -127,7 +134,7 @@ test('processNow: preflight de todos los pasos → HIGH dictaminado al instante,
     assert.deepEqual([r.order.status, r.failures, r.approval?.risk_level, r.approval?.status, r.approval?.security_review?.reviewer], ['awaiting_risk_approval', [], 'HIGH', 'pending', 'cerverus']);
     assert.notEqual(r.approval?.security_review?.verdict, 'VETO_REQUIRES_HUMAN_OVERRIDE', JSON.stringify(r.approval?.security_review));
     assert.equal(t.http.posts.length, 0);
-    assert.deepEqual((r.approval!.action_payload['steps'] as { project_id: string }[]).map((s) => s.project_id), ['backup_xserversql', 'xserversql', 'xbackend', 'cpanel-admin']);
+    assert.deepEqual((r.approval!.action_payload['steps'] as { project_id: string }[]).map((s) => s.project_id), STACK_ORDER);
     assert.ok(t.sent.some((m) => m.includes(r.approval!.code)));
 });
 
@@ -186,11 +193,11 @@ test('preflight: basta un paso con problemas para bloquear todo el pipeline', as
         assert.deepEqual([r.order.status, r.approval], ['blocked', null]);
         assert.match(r.failures.join(' | '), re);
     };
-    t.http.active = [{ id: 77, template_id: 18, status: 'running' }];
-    await blocked(/cpanel-admin.*tarea 77/);
+    t.http.active = [{ id: 77, template_id: 19, status: 'running' }];
+    await blocked(/cpanel-client.*tarea 77/);
     t.http.active = [];
-    t.http.missing.add(17);
-    await blocked(/xbackend.*404/);
+    t.http.missing.add(10);
+    await blocked(/xmanager.*404/);
     t.http.missing.clear();
     t.http.down = true;
     await blocked(/inalcanzable/);
@@ -199,7 +206,8 @@ test('preflight: basta un paso con problemas para bloquear todo el pipeline', as
     const steps = good['steps'] as Record<string, unknown>[];
     for (const [over, re] of [
         [{ steps: steps.slice(1) }, /pasos no coinciden/], [{ steps: [...steps].reverse() }, /pasos no coinciden/], [{ steps: steps.map((s) => ({ ...s, limit: 'all' })) }, /pasos no coinciden/],
-        [{ steps: steps.map((s) => ({ ...s, template_id: 12 })) }, /pasos no coinciden/], [{ steps: [] }, /pasos/], [{ steps: 'x' }, /pasos/], [{ steps: [null] }, /pasos/], [{ action: 'rollback', steps: steps.slice(1) }, /pasos no coinciden/],
+        [{ steps: steps.map((s) => ({ ...s, template_id: 12 })) }, /pasos no coinciden/], [{ steps: steps.map((s) => ({ ...s, template_id: 14 })) }, /pasos no coinciden/],
+        [{ steps: [...steps, { order: 4, project_id: 'xbackend', template_id: 17, limit: null }] }, /pasos no coinciden/], [{ steps: [] }, /pasos/], [{ steps: 'x' }, /pasos/], [{ steps: [null] }, /pasos/], [{ action: 'rollback', steps: steps.slice(1) }, /pasos no coinciden/],
         [{ template_id: 13 }, /excluyentes/], [{ project_id: 2 }, /project_id/], [{ mode: 'production', tenants: ['server1'] }, /production/], [{ rollback_plan: 'n/a' }, /rollback_plan/],
         [{ sql_preview: 'DROP TABLE x' }, /SQL destructivo/], [{ git_branch: '--x' }, /git/]
     ] as [Record<string, unknown>, RegExp][]) await blocked(re, t.raw({ ...good, ...over }));
@@ -210,7 +218,8 @@ test('preflight: SEMAPHORE_ALLOWED_TEMPLATES sigue acotando los templates aproba
     const t = await setup({ allowed: [13] });
     const r = await t.skipper.processNow((await t.order()).code);
     assert.equal(r.order.status, 'blocked');
-    assert.match(r.failures.join(), /xserversql.*14.*whitelist/);
+    assert.match(r.failures.join(), /xclientsql.*11.*whitelist/);
+    assert.match(r.failures.join(), /xmanager.*10.*whitelist/);
     const u = await setup({ catalog: null });
     const s = await u.skipper.processNow((await u.order()).code);
     assert.equal(s.order.status, 'blocked');
@@ -219,35 +228,35 @@ test('preflight: SEMAPHORE_ALLOWED_TEMPLATES sigue acotando los templates aproba
 
 test('preflight: playbook distinto al del catálogo → advertencia visible', async () => {
     const t = await setup();
-    t.http.playbook.set(17, 'otro.yml');
+    t.http.playbook.set(19, 'otro.yml');
     const { wo } = await t.proposed();
-    assert.match(JSON.stringify((await t.detail(wo.code)).events), /xbackend.*otro\.yml/);
+    assert.match(JSON.stringify((await t.detail(wo.code)).events), /cpanel-client.*otro\.yml/);
 });
 
-test('whitelist dinámica: el cliente solo dispara templates aprobados habilitados o del catálogo', async () => {
+test('whitelist dinámica: el cliente solo dispara templates aprobados habilitados o del catálogo; nunca los retirados (12, 14)', async () => {
     const t = await setup({ allowed: [13] });
-    for (const id of [13, 16, 17]) assert.ok(await t.semaphore.runTask(1, id, { message: 'x' }));
-    for (const id of [14, 20, 99, 17.5]) await assert.rejects(t.semaphore.runTask(1, id, { message: 'x' }), SemaphoreForbiddenTemplateError);
+    for (const id of [13, 16, 17, 19]) assert.ok(await t.semaphore.runTask(1, id, { message: 'x' }));
+    for (const id of [11, 12, 14, 20, 99, 17.5]) await assert.rejects(t.semaphore.runTask(1, id, { message: 'x' }), SemaphoreForbiddenTemplateError);
 });
 
 // ---------------- Ejecución ----------------
 
 test('pipeline OK: pasos en orden con su rama, step_results por etapa, smoke y cierre', async () => {
     const t = await setup();
-    const { wo, rk } = await t.proposed({ targets: ['xmanager', 'xbackend', 'xclientsql'] });
+    const { wo, rk } = await t.proposed({ targets: ['xmanager', 'sat-db', 'xclientsql'] });
     const r = await t.confirm(rk.code);
     assert.equal(r.outcome, 'executed', r.result);
     assert.deepEqual(t.http.posts.map((p) => [p['template_id'], p['limit'], p['git_branch']]), [
-        [16, undefined, 'devel'], [17, undefined, 'devel'], [11, undefined, 'devel'], [10, undefined, 'devel']
+        [11, undefined, 'devel'], [10, undefined, 'devel'], [16, undefined, 'devel'], [17, undefined, 'devel']
     ]);
-    assert.match(String(t.http.posts[1]!['message']), new RegExp(`${wo.code}.*${rk.code}.*2/4.*xbackend`));
+    assert.match(String(t.http.posts[1]!['message']), new RegExp(`${wo.code}.*${rk.code}.*2/4.*xmanager`));
     const { order } = await t.detail(wo.code);
     assert.equal(order.status, 'done');
     const results = order.result?.['step_results'] as Record<string, unknown>[];
-    assert.deepEqual(results.map((s) => [s['order'], s['project_id'], s['task_id'], s['status']]), [[1, 'backup_xserversql', 501, 'success'], [2, 'xbackend', 502, 'success'], [3, 'xclientsql', 503, 'success'], [4, 'xmanager', 504, 'success']]);
-    assert.deepEqual([results[1]!['smoke_test'], results[0]!['smoke_test']], ['HTTP 200', null]);
+    assert.deepEqual(results.map((s) => [s['order'], s['project_id'], s['task_id'], s['status']]), [[1, 'xclientsql', 501, 'success'], [2, 'xmanager', 502, 'success'], [3, 'backup_xserversql', 503, 'success'], [4, 'sat-db', 504, 'success']]);
+    assert.deepEqual(results.map((s) => s['smoke_test']), [null, null, null, 'HTTP 200']);
     assert.ok(results.every((s) => typeof s['duration_ms'] === 'number' && typeof s['output'] === 'string'));
-    assert.deepEqual((await t.steps(wo.code)).map((s) => s['project_id']), ['backup_xserversql', 'xbackend', 'xclientsql', 'xmanager']);
+    assert.deepEqual((await t.steps(wo.code)).map((s) => s['project_id']), ['xclientsql', 'xmanager', 'backup_xserversql', 'sat-db']);
     const f = await t.flag();
     assert.deepEqual([f?.work_order, f?.dryRun, f?.kind], [wo.code, false, 'deploy']);
     assert.match(String(f?.template_name), /production.*4 etapas/);
@@ -270,47 +279,58 @@ test('§7.3.1 falla el backup (paso 1): 0 pasos siguientes, P0, blocked con evid
     const t = await setup();
     t.http.fail.set(16, 'error');
     t.http.output = 'fatal: sin espacio en disco';
-    const { wo, rk } = await t.proposed({ previous_ref: 'v2.0' });
+    const { wo, rk } = await t.proposed({ previous_ref: 'v2.0', targets: ['sat-db'] });
     assert.equal((await t.confirm(rk.code)).outcome, 'failed');
     assert.deepEqual(templates(t.http.posts), [16]);
     assert.equal((await t.detail(wo.code)).order.status, 'blocked');
     const [only, ...rest] = await t.steps(wo.code);
     assert.deepEqual([only?.['project_id'], only?.['status'], rest.length], ['backup_xserversql', 'error', 0]);
     const p0 = t.sent.find((m) => /P0/.test(m))!;
-    assert.match(p0, /1\/4[\s\S]*backup_xserversql[\s\S]*sin cambios aplicados[\s\S]*sin espacio en disco/);
-    assert.match(p0, /No ejecutados: xserversql, xbackend, cpanel-admin/);
+    assert.match(p0, /1\/2[\s\S]*backup_xserversql[\s\S]*sin cambios aplicados[\s\S]*sin espacio en disco/);
+    assert.match(p0, /No ejecutados: sat-db/);
     assert.equal(await t.rollbackOf(wo), undefined);
     assert.equal(await t.flag(), null);
 });
 
-test('§7.3.1 falla un paso intermedio: se detiene y propone rollback HIGH inverso, solo de lo disparado y sin SQL ni backup', async () => {
+test('§7.3.1 falla un paso intermedio: se detiene y propone rollback HIGH inverso, solo de lo disparado y sin SQL', async () => {
     const t = await setup();
-    t.http.fail.set(18, 'error');
-    const { wo, rk } = await t.proposed({ previous_ref: 'v2.0', targets: ['xserversql', 'xbackend', 'cpanel-admin', 'xmanager'] });
+    t.http.fail.set(19, 'error');
+    const { wo, rk } = await t.proposed({ previous_ref: 'v2.0' });
     assert.equal((await t.confirm(rk.code)).outcome, 'failed');
-    assert.deepEqual(templates(t.http.posts), [16, 14, 17, 10, 18]);
+    assert.deepEqual(templates(t.http.posts), [11, 10, 19]);
     assert.equal((await t.detail(wo.code)).order.status, 'blocked');
     const rb = (await t.rollbackOf(wo))!;
     assert.deepEqual([rb.risk_level, rb.status, rb.security_review?.reviewer], ['HIGH', 'pending', 'cerverus']);
     assert.notEqual(rb.security_review?.verdict, 'VETO_REQUIRES_HUMAN_OVERRIDE', JSON.stringify(rb.security_review));
-    assert.deepEqual((rb.action_payload['steps'] as { project_id: string; limit: string | null }[]).map((s) => [s.project_id, s.limit]), [['cpanel-admin', null], ['xmanager', null], ['xbackend', null]]);
-    assert.deepEqual([rb.action_payload['git_branch'], rb.action_payload['manual_steps'], rb.action_payload['failed_task_id']], ['v2.0', ['xserversql'], 505]);
-    assert.ok(t.sent.some((m) => /P0/.test(m) && /xserversql.*manual/.test(m)));
+    assert.deepEqual((rb.action_payload['steps'] as { project_id: string; limit: string | null }[]).map((s) => [s.project_id, s.limit]), [['cpanel-client', null], ['xmanager', null]]);
+    assert.deepEqual([rb.action_payload['git_branch'], rb.action_payload['manual_steps'], rb.action_payload['failed_task_id']], ['v2.0', ['xclientsql'], 503]);
+    assert.ok(t.sent.some((m) => /P0/.test(m) && /xclientsql.*manual/.test(m)));
 
     t.http.posts.length = 0;
     t.http.fail.clear();
-    // La tarea fallida 505 ya no existe en este doble: se consulta como terminada.
+    // La tarea fallida 503 ya no existe en este doble: se consulta como terminada.
     assert.equal((await t.confirm(rb.code)).outcome, 'executed');
-    assert.deepEqual(t.http.posts.map((p) => [p['template_id'], p['git_branch']]), [[18, 'v2.0'], [10, 'v2.0'], [17, 'v2.0']]);
+    assert.deepEqual(t.http.posts.map((p) => [p['template_id'], p['git_branch']]), [[19, 'v2.0'], [10, 'v2.0']]);
     const { order, events } = await t.detail(wo.code);
     assert.equal(order.status, 'blocked', 'queda pendiente la reversión manual del SQL');
-    assert.match(JSON.stringify(events.at(-1)!.details), /xserversql/);
+    assert.match(JSON.stringify(events.at(-1)!.details), /xclientsql/);
+});
+
+test('§7.3.1 el backup preventivo de un satélite nunca entra en el rollback', async () => {
+    const t = await setup();
+    t.http.fail.set(17, 'error');
+    const { wo, rk } = await t.proposed({ previous_ref: 'v2.0', ...WITH_DB });
+    assert.equal((await t.confirm(rk.code)).outcome, 'failed');
+    assert.deepEqual(templates(t.http.posts), [11, 16, 17]);
+    const rb = (await t.rollbackOf(wo))!;
+    assert.deepEqual((rb.action_payload['steps'] as { project_id: string }[]).map((s) => s.project_id), ['sat-db']);
+    assert.deepEqual(rb.action_payload['manual_steps'], ['xclientsql']);
 });
 
 test('rollback completo sin SQL pendiente → la orden se cierra cancelled', async () => {
     const t = await setup();
-    t.http.fail.set(17, 'error');
-    const { wo, rk } = await t.proposed({ targets: ['xbackend'], previous_ref: 'v2.0' });
+    t.http.fail.set(10, 'error');
+    const { wo, rk } = await t.proposed({ targets: ['xmanager'], previous_ref: 'v2.0' });
     await t.confirm(rk.code);
     t.http.fail.clear();
     const rb = (await t.rollbackOf(wo))!;
@@ -321,8 +341,8 @@ test('rollback completo sin SQL pendiente → la orden se cierra cancelled', asy
 
 test('rollback fallido → blocked + P0, sin encadenar otro', async () => {
     const t = await setup();
-    t.http.fail.set(17, 'error');
-    const { wo, rk } = await t.proposed({ targets: ['xbackend'], previous_ref: 'v2.0' });
+    t.http.fail.set(10, 'error');
+    const { wo, rk } = await t.proposed({ targets: ['xmanager'], previous_ref: 'v2.0' });
     await t.confirm(rk.code);
     const before = (await t.risks()).length;
     t.sent.length = 0;
@@ -333,7 +353,7 @@ test('rollback fallido → blocked + P0, sin encadenar otro', async () => {
 
 test('sin previous_ref: P0 con reversión manual, sin solicitud automática', async () => {
     const t = await setup();
-    t.http.fail.set(17, 'stopped');
+    t.http.fail.set(10, 'stopped');
     const { wo, rk } = await t.proposed();
     await t.confirm(rk.code);
     assert.equal(await t.rollbackOf(wo), undefined);
@@ -343,12 +363,12 @@ test('sin previous_ref: P0 con reversión manual, sin solicitud automática', as
 test('smoke fallido, timeout y rechazo del disparo también cortan el pipeline', async () => {
     for (const arm of ['smoke', 'timeout', 'rejected'] as const) {
         const t = await setup({ taskTimeoutMs: 3000 });
-        const { wo, rk } = await t.proposed();
+        const { wo, rk } = await t.proposed(WITH_DB);
         if (arm === 'smoke') t.http.smoke = 500;
         if (arm === 'timeout') t.http.fail.set(17, 'running');
         if (arm === 'rejected') t.http.onPost = (b) => b['template_id'] === 17 ? new Response('{}', { status: 400 }) : undefined;
         assert.equal((await t.confirm(rk.code)).outcome, 'failed', arm);
-        assert.deepEqual(templates(t.http.posts), [16, 14, 17], arm);
+        assert.deepEqual(templates(t.http.posts), [11, 16, 17], arm);
         assert.equal((await t.detail(wo.code)).order.status, 'blocked', arm);
         assert.ok(t.sent.some((m) => /P0/.test(m)), arm);
     }
@@ -357,16 +377,16 @@ test('smoke fallido, timeout y rechazo del disparo también cortan el pipeline',
 test('anti-concurrencia: otra tarea toma el template de un paso posterior con el pipeline en marcha → se detiene antes de dispararlo', async () => {
     const t = await setup();
     const { wo, rk } = await t.proposed();
-    t.http.onPost = (b) => { if (b['template_id'] === 14) t.http.active = [{ id: 88, template_id: 17, status: 'running' }]; };
+    t.http.onPost = (b) => { if (b['template_id'] === 10) t.http.active = [{ id: 88, template_id: 19, status: 'running' }]; };
     assert.equal((await t.confirm(rk.code)).outcome, 'failed');
-    assert.deepEqual(templates(t.http.posts), [16, 14]);
+    assert.deepEqual(templates(t.http.posts), [11, 10]);
     assert.match(JSON.stringify(await t.steps(wo.code)), /tarea 88/);
 });
 
 test('anti-concurrencia: dos pipelines aprobados a la vez que comparten template → solo uno se ejecuta', async () => {
     const t = await setup();
     const a = await t.proposed();
-    const b = await t.proposed({ targets: ['xbackend'] });
+    const b = await t.proposed({ targets: ['xmanager'] });
     const r = await Promise.all([a, b].map((x) => t.confirm(x.rk.code)));
     assert.deepEqual(r.map((x) => x.outcome).sort(), ['executed', 'failed']);
     assert.ok(new Set(templates(t.http.posts)).size === t.http.posts.length);
@@ -387,7 +407,7 @@ test('dry-run: simula todas las etapas sin un solo POST', async () => {
     assert.equal((await t.confirm(rk.code)).outcome, 'executed');
     const { order } = await t.detail(wo.code);
     assert.deepEqual([order.status, order.result?.['dryRun'], t.http.posts.length], ['done', true, 0]);
-    assert.deepEqual((order.result?.['step_results'] as { status: string }[]).map((s) => s.status), ['simulated', 'simulated', 'simulated', 'simulated']);
+    assert.deepEqual((order.result?.['step_results'] as { status: string }[]).map((s) => s.status), ['simulated', 'simulated', 'simulated']);
     assert.equal((await t.flag())?.dryRun, true);
 });
 
@@ -397,20 +417,22 @@ test('L3: un fallo al comentar o de Evolution no interrumpe el pipeline ni pierd
     const append = t.core.stores.workOrders.appendEvent.bind(t.core.stores.workOrders);
     t.core.stores.workOrders.appendEvent = async (e, n) => { if (e.event_type === 'comment') throw new Error('pg caído'); return append(e, n); };
     assert.equal((await t.confirm(rk.code)).outcome, 'executed');
-    assert.equal(((await t.detail(wo.code)).order.result?.['step_results'] as unknown[]).length, 4);
+    assert.equal(((await t.detail(wo.code)).order.result?.['step_results'] as unknown[]).length, 3);
 });
 
 // ---------------- Cerverus ----------------
 
-test('Cerverus: énfasis en flota y SQL; veta pasos ajenos al catálogo, sin backup o malformados', async () => {
+test('Cerverus: énfasis en flota y SQL; veta pasos ajenos al catálogo (incl. retirados), sin backup o malformados', async () => {
     const t = await setup();
-    const { rk } = await t.proposed({ mode: 'production', targets: ['xmanager', 'xserversql', 'proxmox-iptables'] });
-    assert.match((rk.security_review?.findings ?? []).join(), /flota completa[\s\S]*firewall/);
+    const { rk } = await t.proposed({ mode: 'production', targets: ['xmanager', 'xclientsql', 'sat-db'] });
+    assert.match((rk.security_review?.findings ?? []).join(), /flota completa/);
+    assert.doesNotMatch((rk.security_review?.findings ?? []).join(), /firewall/);
     const evaluate = (action_payload: Record<string, unknown>, tool_id = 'deploy.execute') => t.cerverus.evaluate({ ...rk, tool_id, action_payload: { ...rk.action_payload, ...action_payload } });
     const steps = rk.action_payload['steps'] as Record<string, unknown>[];
     for (const [over, re] of [
-        [{ steps: steps.slice(1) }, /backup/], [{ steps: [] }, /pasos/], [{ steps: 'x' }, /pasos/], [{ steps: [{ project_id: 'nope', template_id: 13 }] }, /catálogo/],
-        [{ steps: [{ project_id: 'xmanager', template_id: 12 }] }, /catálogo/], [{ steps: [null] }, /catálogo/]
+        [{ steps: steps.filter((s) => s['project_id'] !== 'backup_xserversql') }, /sat-db sin backup/], [{ steps: [] }, /pasos/], [{ steps: 'x' }, /pasos/],
+        [{ steps: [{ project_id: 'nope', template_id: 13 }] }, /catálogo/], [{ steps: [{ project_id: 'xmanager', template_id: 12 }] }, /catálogo/],
+        [{ steps: [{ project_id: 'xmanager', template_id: 14 }] }, /catálogo/], [{ steps: [{ project_id: 'xbackend', template_id: 17 }] }, /catálogo/], [{ steps: [null] }, /catálogo/]
     ] as [Record<string, unknown>, RegExp][]) {
         const v = evaluate(over);
         assert.equal(v.verdict, 'VETO_REQUIRES_HUMAN_OVERRIDE', JSON.stringify(over));
@@ -421,6 +443,6 @@ test('Cerverus: énfasis en flota y SQL; veta pasos ajenos al catálogo, sin bac
     assert.equal(bare.cerverus.evaluate(rk).verdict, 'VETO_REQUIRES_HUMAN_OVERRIDE');
 });
 
-test('legacy intacto: el alcance por defecto sigue siendo el inventario aprobado', () => {
+test('alcance por defecto: inventario aprobado del stack xManager, sin Proxmox Iptables (12) ni xServerSQL (14)', () => {
     assert.deepEqual(DEFAULT_RELEASE_SCOPE, { projectId: 1, allowedTemplates: ALLOWED });
 });

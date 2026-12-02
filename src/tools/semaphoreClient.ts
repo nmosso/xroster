@@ -4,24 +4,32 @@
 import { errorMessage } from '../core/logger';
 import { MAX_TOOL_OUTPUT_CHARS, neutralize } from '../core/text';
 
-/** Inventario aprobado (REQ-2026-017 §3). El entorno puede acotarlo, nunca ampliarlo. */
+/**
+ * Inventario aprobado (REQ-2026-017 §3), acotado al stack xManager: Skipper solo despliega xclientsql, xmanager y cpanel-client.
+ * El entorno puede acotarlo, nunca ampliarlo.
+ */
 export const APPROVED_PROJECT_ID = 1;
-export const APPROVED_TEMPLATES: Readonly<Record<number, { name: string; playbook: string; kind: 'sql' | 'app' | 'network'; fleet: boolean }>> = {
+export const APPROVED_TEMPLATES: Readonly<Record<number, { name: string; playbook: string; kind: 'sql' | 'app'; fleet: boolean }>> = {
     9: { name: '1: xClientSQL Limited', playbook: '_Functions/Migrations/deploy_xclient_sql.yml', kind: 'sql', fleet: false },
     10: { name: 'A: xManager All Servers', playbook: 'tools/deploy_xmanager.yml', kind: 'app', fleet: true },
     11: { name: 'A: xClientSQL All Servers', playbook: '_Functions/Migrations/deploy_xclient_sql.yml', kind: 'sql', fleet: true },
-    12: { name: 'Proxmox Iptables', playbook: 'configs/proxmox/deploy_iptables.yml', kind: 'network', fleet: false },
     13: { name: '1: xManager Limited', playbook: 'tools/deploy_xmanager.yml', kind: 'app', fleet: false },
-    14: { name: '1: xServerSQL', playbook: '_Functions/Migrations/deploy_xserver_sql.yml', kind: 'sql', fleet: false },
     15: { name: '9: :Loon xClientSQL Limited', playbook: '_Functions/Migrations/deploy_xclient_sql.yml', kind: 'sql', fleet: false }
 };
 
 /**
+ * Templates de Semaphore que existen pero quedaron fuera del alcance de Skipper (se despliegan por IA o manualmente):
+ * 12 Proxmox Iptables y 14 xServerSQL. Nunca se disparan ni pueden reasignarse a otro proyecto del catálogo; si siguen en
+ * SEMAPHORE_ALLOWED_TEMPLATES se ignoran con aviso en vez de abortar el arranque.
+ */
+export const RETIRED_TEMPLATES: Readonly<Record<number, string>> = { 12: 'Proxmox Iptables', 14: '1: xServerSQL' };
+
+/**
  * Whitelist efectiva (REQ-2026-020): los templates del inventario aprobado siguen acotados por la configuración; los demás solo se
- * habilitan por figurar en el catálogo de releases validado al arranque.
+ * habilitan por figurar en el catálogo de releases validado al arranque. Los retirados jamás.
  */
 export function isTemplateEnabled(templateId: unknown, allowedTemplates: readonly number[], catalogTemplates: readonly number[] = []): templateId is number {
-    if (typeof templateId !== 'number' || !Number.isSafeInteger(templateId)) return false;
+    if (typeof templateId !== 'number' || !Number.isSafeInteger(templateId) || Object.hasOwn(RETIRED_TEMPLATES, templateId)) return false;
     return Object.hasOwn(APPROVED_TEMPLATES, templateId) ? allowedTemplates.includes(templateId) : catalogTemplates.includes(templateId);
 }
 

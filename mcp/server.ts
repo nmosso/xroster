@@ -30,6 +30,13 @@ export interface McpToolDef {
     inputSchema: Record<string, unknown>;
 }
 
+/** Alcance de Skipper: solo stack xManager. El catálogo vigente lo da skipper_catalog; xRoster valida el resto. */
+const TARGETS_SCHEMA = {
+    type: 'array', items: { type: 'string' }, minItems: 1,
+    description: 'IDs del catálogo de Skipper: solo stack xManager (xclientsql, xmanager, cpanel-client). xBackend, xServerSQL, cpanel-admin, '
+        + 'proxmox-iptables y backup_xserversql NO se despliegan por Skipper (van por IA o manualmente).'
+};
+
 export const MCP_TOOLS: readonly McpToolDef[] = [
     {
         name: 'roster_health',
@@ -49,7 +56,7 @@ export const MCP_TOOLS: readonly McpToolDef[] = [
             required: ['mode', 'targets'],
             properties: {
                 mode: { type: 'string', enum: ['production'] },
-                targets: { type: 'array', items: { type: 'string' }, minItems: 1 },
+                targets: TARGETS_SCHEMA,
                 git_branch: { type: 'string' },
                 previous_ref: { type: 'string' }
             }
@@ -63,7 +70,7 @@ export const MCP_TOOLS: readonly McpToolDef[] = [
             required: ['mode', 'targets', 'rollback_plan'],
             properties: {
                 mode: { type: 'string', enum: ['production'] },
-                targets: { type: 'array', items: { type: 'string' }, minItems: 1 },
+                targets: TARGETS_SCHEMA,
                 rollback_plan: { type: 'string' },
                 git_branch: { type: 'string' },
                 previous_ref: { type: 'string' },

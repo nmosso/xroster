@@ -42,11 +42,11 @@ test('MCP tools/call traduce cada tool al endpoint M2M correcto con Bearer token
     await mcp.handleMessage({ jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'skipper_catalog', arguments: {} } });
     await mcp.handleMessage({
         jsonrpc: '2.0', id: 12, method: 'tools/call',
-        params: { name: 'skipper_plan_release', arguments: { mode: 'test', targets: ['xbackend'] } }
+        params: { name: 'skipper_plan_release', arguments: { mode: 'production', targets: ['xclientsql', 'xmanager'] } }
     });
     await mcp.handleMessage({
         jsonrpc: '2.0', id: 13, method: 'tools/call',
-        params: { name: 'skipper_create_release', arguments: { mode: 'test', targets: ['xbackend'], rollback_plan: 'Revertir' } }
+        params: { name: 'skipper_create_release', arguments: { mode: 'production', targets: ['xmanager', 'cpanel-client'], rollback_plan: 'Revertir' } }
     });
     await mcp.handleMessage({
         jsonrpc: '2.0', id: 14, method: 'tools/call',
@@ -71,6 +71,16 @@ test('MCP tools/call traduce cada tool al endpoint M2M correcto con Bearer token
         'POST https://roster.xisrv.xyz/api/m2m/v1/approvals/RK-1001/decision'
     ]);
     assert.ok(calls.every((c) => c.auth === 'Bearer secret-123'));
+    assert.deepEqual(calls[2]?.body, { mode: 'production', targets: ['xclientsql', 'xmanager'] });
+    assert.deepEqual(calls[3]?.body, { mode: 'production', targets: ['xmanager', 'cpanel-client'], rollback_plan: 'Revertir', requested_by: 'mcp:ide' });
+});
+
+test('MCP: el esquema de targets documenta el alcance de Skipper (solo stack xManager)', () => {
+    for (const name of ['skipper_plan_release', 'skipper_create_release']) {
+        const targets = (MCP_TOOLS.find((t) => t.name === name)!.inputSchema['properties'] as Record<string, { description?: string }>)['targets'];
+        assert.match(String(targets?.description), /xclientsql, xmanager, cpanel-client/, name);
+        assert.match(String(targets?.description), /xBackend.*NO se despliegan por Skipper/, name);
+    }
 });
 
 test('L3 MCP: xRoster caído o respuesta HTTP 409/500 devuelve isError=true sin lanzar', async () => {
@@ -89,7 +99,7 @@ test('L3 MCP: xRoster caído o respuesta HTTP 409/500 devuelve isError=true sin 
     });
     const r2 = await errHttp.handleMessage({
         jsonrpc: '2.0', id: 21, method: 'tools/call',
-        params: { name: 'skipper_create_release', arguments: { mode: 'test', targets: ['xbackend'], rollback_plan: 'x' } }
+        params: { name: 'skipper_create_release', arguments: { mode: 'production', targets: ['cpanel-client'], rollback_plan: 'x' } }
     });
     const res2 = r2?.result as { isError?: boolean; content: { text: string }[] };
     assert.equal(res2.isError, true);

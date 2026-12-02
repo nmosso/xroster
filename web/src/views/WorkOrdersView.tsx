@@ -160,14 +160,15 @@ function DetailPanel({ detail, onClose }: { detail: WorkOrderDetail; onClose: ()
     );
 }
 
-/** Espejo de APPROVED_TEMPLATES (src/tools/semaphoreClient.ts, Proyecto 1); la API valida igualmente. */
+/**
+ * Espejo de APPROVED_TEMPLATES (src/tools/semaphoreClient.ts, Proyecto 1); la API valida igualmente. Solo stack xManager:
+ * Proxmox Iptables (12) y xServerSQL (14) se despliegan por IA o manualmente, fuera de Skipper.
+ */
 const RELEASE_TEMPLATES: { id: number; name: string }[] = [
     { id: 9, name: '1: xClientSQL Limited' },
     { id: 10, name: 'A: xManager All Servers' },
     { id: 11, name: 'A: xClientSQL All Servers' },
-    { id: 12, name: 'Proxmox Iptables' },
     { id: 13, name: '1: xManager Limited' },
-    { id: 14, name: '1: xServerSQL' },
     { id: 15, name: '9: :Loon xClientSQL Limited' }
 ];
 

@@ -166,6 +166,11 @@ export function createApp(cfg: AppConfig, deps: AppDeps = {}): App {
     const scheduler = orgCore.scheduler;
     // Ola 3 (REQ-2026-016) + Catálogo de Releases (REQ-2026-020): se valida fail-fast al arranque.
     const releaseCatalog = loadReleaseCatalog(deps.orgDir, cfg.releaseTemplateEnv);
+    // Skipper solo despliega el stack xManager: la configuración legada de otros sistemas se ignora (con aviso), no aborta.
+    const ignoredLegacy = [...releaseCatalog.ignoredEnv, ...(cfg.ignoredLegacyEnv ?? [])];
+    if (ignoredLegacy.length > 0) {
+        logger.warn('skipper: configuración legada fuera de alcance ignorada (quitarla del .env)', { ignored: ignoredLegacy.join(', ') });
+    }
     const cerverus = new Cerverus({
         core: orgCore, store, notify, logger, catalog: releaseCatalog, authFailures: (ms) => webAuth.authFailures(ms),
         authFailThreshold: cfg.cerverus.authFailThreshold, authP0Threshold: cfg.cerverus.authP0Threshold,

@@ -3,6 +3,37 @@ import type { Messenger } from '../src/core/evolutionClient';
 import type { LlmCompletion, LlmRequest, ProviderAdapter } from '../src/providers/providerRouter';
 import type { CommandRunner, RunOptions, RunResult } from '../src/tools/commandRunner';
 
+/** Catálogo de releases del repo: solo stack xManager (xclientsql → xmanager → cpanel-client). */
+export const STACK_ORDER = ['xclientsql', 'xmanager', 'cpanel-client'];
+
+/**
+ * Satélites de prueba que ejercitan la lógica genérica que el catálogo del repo ya no usa: backup preventivo inyectado
+ * (backup_xserversql) delante de un satélite con BD y smoke_test_url. Se anexa al YAML del repo.
+ */
+export const BACKUP_SATELLITES = `
+  - id: backup_xserversql
+    name: "Backup preventivo (satélite de prueba)"
+    kind: satellite
+    order: 90
+    playbook: "deploy/backup_xserversql.yml"
+    template_id: null
+    template_env: "SEMAPHORE_TEMPLATE_BACKUP_XSERVERSQL"
+    requires_db_backup: false
+    supports_tenant_limit: false
+    modes: [production]
+
+  - id: sat-db
+    name: "Satélite con BD"
+    kind: satellite
+    order: 95
+    playbook: "deploy/sat_db.yml"
+    template_id: null
+    requires_db_backup: true
+    supports_tenant_limit: false
+    smoke_test_url: "http://100.64.0.42:4880/debug/info"
+    modes: [production]
+`;
+
 export const GROUP = '120363000000000001@g.us';
 export const OWNER = '5491122334455';
 

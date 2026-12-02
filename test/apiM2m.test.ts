@@ -19,12 +19,8 @@ import { fixedClock } from './helpers';
 
 const SOURCE = readFileSync(join(__dirname, '..', 'org', 'release_catalog.yaml'), 'utf8');
 const TOKEN = 'm2m-secret-token-1234567890abcdef';
-const FULL_ENV = {
-    SEMAPHORE_TEMPLATE_BACKUP_XSERVERSQL: '16',
-    SEMAPHORE_TEMPLATE_XBACKEND: '17',
-    SEMAPHORE_TEMPLATE_CPANEL_ADMIN: '18',
-    SEMAPHORE_TEMPLATE_CPANEL_CLIENT: '19'
-};
+// Catálogo del repo = stack xManager; solo cpanel-client está pendiente de alta en Semaphore.
+const FULL_ENV = { SEMAPHORE_TEMPLATE_CPANEL_CLIENT: '19' };
 
 async function startM2m(opts: { token?: string | null; env?: Record<string, string>; dryRun?: boolean } = {}) {
     const clock = fixedClock('2026-12-01T12:00:00Z');
@@ -52,7 +48,7 @@ async function startM2m(opts: { token?: string | null; env?: Record<string, stri
         return new Response(JSON.stringify({ id: 701, status: 'success' }), { status: 200 });
     }) as typeof fetch;
 
-    const allowed = [9, 10, 11, 12, 13, 14, 15];
+    const allowed = [9, 10, 11, 13, 15];
     const semaphore = new SemaphoreClient({ baseUrl: 'http://sem', token: 'tok-123456', allowedProjectId: 1, allowedTemplates: allowed, catalogTemplates: catalog.templateIds, fetchImpl });
     const tools = new DeployTools({ semaphore, projectId: 1, allowedTemplates: allowed, catalog, fetchImpl, sleep: async () => {} });
     const probe = (id: ProbeResult['probe']) => async (): Promise<ProbeResult> => ({ probe: id, status: 'skipped', severity: null, detail: '', metrics: {} });
@@ -123,21 +119,26 @@ test('M2M catalog & plan: muestra templates faltantes y valida reglas por modo',
         const cat = await bare.call('GET', '/api/m2m/v1/releases/catalog');
         assert.equal(cat.status, 200);
         const missing = cat.json['missing_templates'] as { project_id: string }[];
-        assert.ok(missing.some((m) => m.project_id === 'xbackend'));
+        assert.deepEqual(missing.map((m) => m.project_id), ['cpanel-client']);
 
-        const plan = await bare.call('POST', '/api/m2m/v1/releases/plan', { mode: 'production', targets: ['xbackend'] });
+        const plan = await bare.call('POST', '/api/m2m/v1/releases/plan', { mode: 'production', targets: ['cpanel-client', 'xmanager', 'xclientsql'] });
         assert.equal(plan.status, 200);
         assert.equal(plan.json['ok'], false);
-        assert.deepEqual((plan.json['steps'] as { project_id: string }[]).map((s) => s.project_id), ['backup_xserversql', 'xbackend']);
+        assert.deepEqual((plan.json['steps'] as { project_id: string }[]).map((s) => s.project_id), ['xclientsql', 'xmanager', 'cpanel-client']);
 
         const blockedCreate = await bare.call('POST', '/api/m2m/v1/releases', {
-            mode: 'production', targets: ['xbackend'], rollback_plan: 'Restaurar dump y revertir commit'
+            mode: 'production', targets: ['cpanel-client'], rollback_plan: 'Revertir cpanel-client al build anterior'
         });
         assert.equal(blockedCreate.status, 409);
         assert.equal(blockedCreate.json['error'], 'missing_semaphore_templates');
 
         const invalid = await bare.call('POST', '/api/m2m/v1/releases/plan', { mode: 'test', targets: ['xmanager'], tenants: ['109'] });
         assert.equal(invalid.status, 400);
+        // Sistemas fuera del alcance de Skipper (se despliegan por IA o manualmente): no son targets válidos.
+        for (const target of ['xbackend', 'xserversql', 'cpanel-admin', 'proxmox-iptables']) {
+            const out = await bare.call('POST', '/api/m2m/v1/releases/plan', { mode: 'production', targets: [target] });
+            assert.equal(out.status, 400, target);
+        }
     } finally {
         await bare.close();
     }
@@ -148,9 +149,9 @@ test('M2M flujo completo: crear release → preflight + Cerverus + RK-xxxx → c
     try {
         const created = await srv.call('POST', '/api/m2m/v1/releases', {
             mode: 'production',
-            targets: ['xserversql', 'xbackend', 'cpanel-admin'],
+            targets: ['xclientsql', 'xmanager', 'cpanel-client'],
             git_branch: 'devel',
-            rollback_plan: 'Restaurar dump preventivo de xserverdb y revertir commit',
+            rollback_plan: 'Revertir xmanager y cpanel-client al tag anterior; migración inversa de xclientsql a mano',
             message: 'REQ-2026-019 production'
         });
         assert.equal(created.status, 201);

@@ -6,6 +6,7 @@ import { SIGNATURES } from '../core/jarvis';
 import { errorMessage, silentLogger, type Logger } from '../core/logger';
 import { neutralize, truncate } from '../core/text';
 import type { OrgCore } from '../org/core';
+import { DB_BACKUP_PROJECT_ID } from '../org/releaseCatalog';
 import type { RiskApproval } from '../org/riskApprovalStore';
 import type { RiskAnalysis } from '../org/riskGate';
 import type { PrecheckResult, RoutineRunOutcome, RoutineScheduler } from '../org/routineScheduler';
@@ -20,8 +21,11 @@ export const SKIPPER_RELEASE_FLAG = 'skipper_last_release';
 
 const P0_EXCERPT = 600;
 const STEP_OUTPUT_MAX = 1500;
-const BACKUP_PROJECTS: ReadonlySet<string> = new Set(['backup_xserversql']);
-const MANUAL_ROLLBACK_PROJECTS: ReadonlySet<string> = new Set(['xserversql', 'xclientsql']);
+// Alcance: solo stack xManager (xclientsql, xmanager, cpanel-client). Backup y xserversql se mantienen por si un satélite o un
+// proyecto reincorporado al catálogo los usa: el backup nunca se revierte y el SQL de BD siempre se revierte a mano.
+const BACKUP_PROJECTS: ReadonlySet<string> = new Set([DB_BACKUP_PROJECT_ID]);
+const MANUAL_ROLLBACK_PROJECTS: ReadonlySet<string> = new Set(['xclientsql', 'xserversql']);
+const FLEET_PROJECTS: ReadonlySet<string> = new Set(['xclientsql', 'xmanager']);
 
 type Kind = 'deploy' | 'rollback';
 type DeployToolId = 'deploy.execute' | 'deploy.rollback';
@@ -674,35 +678,33 @@ function boundOutput(raw: string): string {
 
 function analysis(kind: Kind, r: ReleaseSpec): RiskAnalysis {
     const t = APPROVED_TEMPLATES[r.templateId]!;
-    const network = t.kind === 'network';
     const automatic = kind === 'rollback' || r.rollbackTemplateId !== null || r.previousRef !== null;
     return {
         impact: { level: 'HIGH', note: `${LABEL[kind].toLowerCase()} en producción vía ${t.playbook}` },
         reversibility: t.kind === 'sql' && !automatic
             ? { level: 'HIGH', note: 'migración SQL sin template de rollback: reversión manual' }
             : { level: 'MEDIUM', note: automatic ? 'reversión por template con nueva aprobación' : 'reversión manual según rollback_plan' },
-        exposure: t.fleet || network
-            ? { level: 'HIGH', note: t.fleet ? 'alcance: flota completa' : 'alcance: red de los nodos Proxmox' }
+        exposure: t.fleet
+            ? { level: 'HIGH', note: 'alcance: flota completa' }
             : { level: 'MEDIUM', note: r.limit ? `alcance limitado: ${r.limit}` : 'alcance definido por el template' },
-        security: network ? { level: 'HIGH', note: 'modifica reglas de firewall' } : { level: 'LOW', note: 'sin cambios de credenciales, puertos ni permisos' },
+        security: { level: 'LOW', note: 'sin cambios de credenciales, puertos ni permisos' },
         budget: { level: 'LOW', note: 'sin consumo LLM' }
     };
 }
 
 function pipelineAnalysis(kind: Kind, p: PipelineSpec): RiskAnalysis {
     const hasSql = p.stages.some((s) => MANUAL_ROLLBACK_PROJECTS.has(s.projectId));
-    const hasNetwork = p.stages.some((s) => s.projectId === 'proxmox-iptables');
-    const fleet = p.mode === 'production' && p.stages.some((s) => s.projectId === 'xmanager' || s.projectId === 'xclientsql');
+    const fleet = p.mode === 'production' && p.stages.some((s) => FLEET_PROJECTS.has(s.projectId));
     const automatic = kind === 'rollback' || p.previousRef !== null;
     return {
         impact: { level: 'HIGH', note: `${LABEL[kind].toLowerCase()} pipeline ${p.mode} (${p.stages.length} etapas)` },
         reversibility: hasSql
             ? { level: 'HIGH', note: 'incluye migración SQL: reversión manual de BD respaldada por backup preventivo' }
             : { level: 'MEDIUM', note: automatic ? 'reversión automática por etapas con nueva aprobación' : 'reversión manual según rollback_plan' },
-        exposure: fleet || hasNetwork
-            ? { level: 'HIGH', note: fleet ? 'alcance: flota completa' : 'alcance: red de los nodos Proxmox' }
+        exposure: fleet
+            ? { level: 'HIGH', note: 'alcance: flota completa' }
             : { level: 'MEDIUM', note: p.tenants.length > 0 ? `alcance limitado: ${p.tenants.join(', ')}` : `alcance modo ${p.mode}` },
-        security: hasNetwork ? { level: 'HIGH', note: 'modifica reglas de firewall' } : { level: 'LOW', note: 'sin cambios de credenciales, puertos ni permisos' },
+        security: { level: 'LOW', note: 'sin cambios de credenciales, puertos ni permisos' },
         budget: { level: 'LOW', note: 'sin consumo LLM' }
     };
 }

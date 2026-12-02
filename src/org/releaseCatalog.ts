@@ -3,15 +3,25 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { errorMessage } from '../core/logger';
-import { APPROVED_PROJECT_ID, APPROVED_TEMPLATES } from '../tools/semaphoreClient';
+import { APPROVED_PROJECT_ID, APPROVED_TEMPLATES, RETIRED_TEMPLATES } from '../tools/semaphoreClient';
 import { DEFAULT_ORG_DIR } from './orgLoader';
 import { parseYaml, type YamlMap, type YamlValue } from './yaml';
 
 export const RELEASE_CATALOG_FILE = 'release_catalog.yaml';
 export const TEMPLATE_ENV_PREFIX = 'SEMAPHORE_TEMPLATE_';
+// Alcance actual de Skipper: solo el stack xManager (xclientsql, xmanager, cpanel-client). La lógica de backup preventivo y
+// smoke_test_url se conserva genérica: aplica a cualquier proyecto (p. ej. un satélite) que vuelva a declararla.
 export const DB_BACKUP_PROJECT_ID = 'backup_xserversql';
-/** Invariante del REQ: su backup preventivo no puede desactivarse desde el YAML. */
+/** Invariante del REQ: si alguno de estos vuelve al catálogo, su backup preventivo no puede desactivarse desde el YAML. */
 export const BACKUP_MANDATORY: readonly string[] = ['xserversql', 'xbackend'];
+/**
+ * Overrides de proyectos retirados del catálogo (se despliegan por IA o manualmente fuera de Skipper). Si siguen en el .env del
+ * servidor se ignoran (ReleaseCatalog.ignoredEnv, avisado al arranque) en vez de abortar; cualquier otra variable desconocida aborta.
+ */
+export const LEGACY_TEMPLATE_ENVS: readonly string[] = [
+    'SEMAPHORE_TEMPLATE_BACKUP_XSERVERSQL', 'SEMAPHORE_TEMPLATE_XSERVERSQL', 'SEMAPHORE_TEMPLATE_XBACKEND',
+    'SEMAPHORE_TEMPLATE_CPANEL_ADMIN', 'SEMAPHORE_TEMPLATE_PROXMOX_IPTABLES'
+];
 
 export const RELEASE_MODES = ['production'] as const;
 export type ReleaseMode = (typeof RELEASE_MODES)[number];
@@ -42,6 +52,8 @@ export interface ReleaseCatalog {
     projects: ReleaseProject[];
     /** Templates resueltos (únicos, ascendentes): base de la whitelist dinámica. */
     templateIds: number[];
+    /** Variables legadas presentes en el entorno que no corresponden a ningún proyecto y se ignoraron. */
+    ignoredEnv: string[];
 }
 
 export class ReleaseCatalogError extends Error {
@@ -99,13 +111,16 @@ export function parseReleaseCatalog(source: string, env: Env): ReleaseCatalog {
     });
     validateCatalog(projects, problems);
     const known = new Set(projects.flatMap((p) => [p.templateEnv, p.productionTemplateEnv]));
+    const ignoredEnv: string[] = [];
     for (const [k, v] of Object.entries(env)) {
-        if (k.startsWith(TEMPLATE_ENV_PREFIX) && v?.trim() && !known.has(k)) problems.push(`${k} no corresponde a ningún proyecto del catálogo`);
+        if (!k.startsWith(TEMPLATE_ENV_PREFIX) || !v?.trim() || known.has(k)) continue;
+        if (LEGACY_TEMPLATE_ENVS.includes(k)) ignoredEnv.push(k);
+        else problems.push(`${k} no corresponde a ningún proyecto del catálogo`);
     }
     if (problems.length > 0) throw new ReleaseCatalogError(problems);
     projects.sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
     const templateIds = [...new Set(projects.flatMap(templatesOf))].sort((a, b) => a - b);
-    return { version: 1, projectId: APPROVED_PROJECT_ID, projects, templateIds };
+    return { version: 1, projectId: APPROVED_PROJECT_ID, projects, templateIds, ignoredEnv: ignoredEnv.sort() };
 }
 
 export function loadReleaseCatalog(orgDir: string = DEFAULT_ORG_DIR, env: Env = process.env): ReleaseCatalog {
@@ -195,6 +210,8 @@ function validateCatalog(projects: ReleaseProject[], problems: string[]): void {
     for (const e of repeated(projects.flatMap((p) => [p.templateEnv, p.productionTemplateEnv]).filter((e) => e !== null))) problems.push(`variable ${e} repetida`);
     for (const p of projects) {
         for (const t of templatesOf(p)) {
+            const retired = RETIRED_TEMPLATES[t];
+            if (retired) problems.push(`${p.id}: el template ${t} (${retired}) está fuera del alcance de Skipper`);
             const approved = APPROVED_TEMPLATES[t];
             if (approved && approved.playbook !== p.playbook) problems.push(`${p.id}: el template ${t} pertenece al inventario aprobado con otro playbook (${approved.playbook})`);
         }

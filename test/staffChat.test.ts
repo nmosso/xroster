@@ -6,7 +6,8 @@ import { createOrgCore } from '../src/org/core';
 import { createStaffChat, type StaffChat } from '../src/agents/staffChat';
 import { OWNER, fixedClock } from './helpers';
 
-const IDS = [9, 10, 11, 12, 13, 14, 15];
+/** Inventario aprobado del stack xManager (12 Proxmox Iptables y 14 xServerSQL quedaron fuera de Skipper). */
+const IDS = [9, 10, 11, 13, 15];
 const FORBIDDEN = ['as', 'tra'].join('');
 
 async function setup(over: { dryRun?: boolean; allowedTemplates?: number[] } = {}) {
@@ -111,10 +112,11 @@ test('Cerverus: sin cortes o con flags ilegibles no falla', async () => {
     assert.match(out, /Postura semanal: sin datos/);
 });
 
-test('Skipper: lista los 7 templates, dry-run y último release', async () => {
+test('Skipper: lista los 5 templates del stack xManager, dry-run y último release', async () => {
     const t = await setup();
     const empty = await t.ask('skipper', 'cómo salió el deploy 13');
     for (const id of IDS) assert.ok(empty.includes(`[${id}]`), String(id));
+    for (const id of [12, 14]) assert.ok(!empty.includes(`[${id}]`), `retirado ${id}`);
     assert.match(empty, /Proyecto 1/);
     assert.match(empty, /DRY-RUN: activo/);
     assert.match(empty, /Último release: sin datos/);
@@ -141,8 +143,8 @@ test('Skipper deploy: crea la orden para skipper con rollback y no ejecuta nada'
 
 test('Skipper deploy: rechaza template fuera de whitelist o rollback vacío sin crear órdenes', async () => {
     const t = await setup();
-    for (const bad of ['deploy 8 volver a v2', 'deploy 016 volver a v2', 'deploy 1e1 volver a v2', 'deploy xManager volver', 'deploy']) {
-        assert.match(await t.ask('skipper', bad), /⛔[\s\S]*9, 10, 11, 12, 13, 14, 15/, bad);
+    for (const bad of ['deploy 8 volver a v2', 'deploy 12 volver a v2', 'deploy 14 volver a v2', 'deploy 016 volver a v2', 'deploy 1e1 volver a v2', 'deploy xManager volver', 'deploy']) {
+        assert.match(await t.ask('skipper', bad), /⛔[\s\S]*9, 10, 11, 13, 15/, bad);
     }
     for (const bad of ['deploy 13', 'deploy 13   ', 'deploy 13 n/a', 'deploy 13 ninguno']) assert.match(await t.ask('skipper', bad), /⛔[\s\S]*rollback/, bad);
     assert.equal((await t.orders()).length, 0);

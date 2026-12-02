@@ -166,10 +166,10 @@ export class Cerverus {
         }
         const templateId = a.tool_id.startsWith('deploy.') ? a.action_payload['template_id'] : undefined;
         if (templateId !== undefined) {
-            // REQ-2026-017 §1: énfasis propio en red y flota completa, sin depender de la ficha que declara Skipper.
+            // REQ-2026-017 §1: énfasis propio en flota completa, sin depender de la ficha que declara Skipper. Los templates retirados
+            // (Proxmox Iptables, xServerSQL) ya no figuran en el inventario: se vetan como cualquier otro ajeno.
             const t = typeof templateId === 'number' ? APPROVED_TEMPLATES[templateId] : undefined;
             if (!t) veto.push('template de Semaphore fuera del inventario aprobado');
-            else if (t.kind === 'network') notes.push(`cambio de red/firewall (${t.name}): verificar acceso de gestión antes y después`);
             else if (t.fleet) notes.push(`despliegue sobre flota completa (${t.name})`);
         }
         if (a.tool_id.startsWith('deploy.') && a.action_payload['steps'] !== undefined) this.reviewSteps(a.action_payload['steps'], a.tool_id === 'deploy.execute', veto, notes);
@@ -196,9 +196,7 @@ export class Cerverus {
             }
             if (project.id === DB_BACKUP_PROJECT_ID) backedUp = true;
             else if (deploying && project.requiresDbBackup && !backedUp) veto.push(`${project.id} sin backup preventivo previo`);
-            const t = APPROVED_TEMPLATES[templateId];
-            if (t?.kind === 'network') notes.push(`cambio de red/firewall (${t.name}): verificar acceso de gestión antes y después`);
-            else if (project.supportsTenantLimit && step['limit'] === null) notes.push(`despliegue sobre flota completa (${project.name})`);
+            if (project.supportsTenantLimit && step['limit'] === null) notes.push(`despliegue sobre flota completa (${project.name})`);
         }
     }
 

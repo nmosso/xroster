@@ -16,7 +16,7 @@ function setup(over: { fetchImpl?: typeof fetch; allowedTemplates?: number[] } =
     const unwrap = <T>(v: T | Error): T => { if (v instanceof Error) throw v; return v; };
     let now = 0;
     const tools = new DeployTools({
-        projectId: 1, allowedTemplates: over.allowedTemplates ?? [9, 10, 11, 12, 13, 14, 15], smokeTimeoutMs: 30, fetchImpl: over.fetchImpl,
+        projectId: 1, allowedTemplates: over.allowedTemplates ?? [9, 10, 11, 13, 15], smokeTimeoutMs: 30, fetchImpl: over.fetchImpl,
         now: () => now, sleep: async (ms) => { now += ms; },
         semaphore: {
             async getTemplate(p, id) { calls.push(`template ${p}/${id}`); return unwrap(state.template(id)); },
@@ -92,8 +92,10 @@ test('L3: Semaphore inalcanzable → preflight falla controlado, sin lanzar', as
 
 test('rollback_template_id distinto: también debe existir en Semaphore', async () => {
     const t = setup();
-    t.state.template = (id) => id === 14 ? new Error('Semaphore respondió 404') : { id, project_id: 1, name: 'n', playbook: 'p' };
-    await fails(payload({ rollback_template_id: 14 }), /rollback.*404/, t);
+    t.state.template = (id) => id === 10 ? new Error('Semaphore respondió 404') : { id, project_id: 1, name: 'n', playbook: 'p' };
+    await fails(payload({ rollback_template_id: 10 }), /rollback.*404/, t);
+    // Templates retirados del alcance de Skipper (12 Proxmox Iptables, 14 xServerSQL): ni como deploy ni como rollback.
+    for (const over of [{ template_id: 12 }, { template_id: 14 }, { rollback_template_id: 12 }, { rollback_template_id: 14 }]) await fails(payload(over), /template_id/);
 });
 
 test('campos opcionales con formato inválido → bloqueo', async () => {

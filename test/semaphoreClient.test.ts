@@ -24,7 +24,7 @@ function setup(respond: (c: Call) => Response | Promise<Response>, over: Partial
         return respond(call);
     }) as typeof fetch;
     const client = new SemaphoreClient({
-        baseUrl: 'http://semaphore:3000/', token: TOKEN, allowedProjectId: 1, allowedTemplates: [9, 10, 11, 12, 13, 14, 15], fetchImpl, ...over
+        baseUrl: 'http://semaphore:3000/', token: TOKEN, allowedProjectId: 1, allowedTemplates: [9, 10, 11, 13, 15], fetchImpl, ...over
     });
     return { client, calls };
 }
@@ -149,12 +149,21 @@ test('L2: el cliente no expone ninguna operación de escritura fuera de runTask'
 
 test('loadConfig (Ola 4): defaults fail-safe y whitelist cerrada que el entorno solo puede acotar', () => {
     const c = loadConfig(VALID_ENV);
-    assert.deepEqual(c.semaphore, { url: 'http://100.64.0.14:3000', apiToken: null, user: null, password: null, projectId: 1, allowedTemplates: [9, 10, 11, 12, 13, 14, 15] });
+    assert.deepEqual(c.semaphore, { url: 'http://100.64.0.14:3000', apiToken: null, user: null, password: null, projectId: 1, allowedTemplates: [9, 10, 11, 13, 15] });
+    assert.deepEqual(c.ignoredLegacyEnv, []);
     assert.deepEqual(c.skipper, { dryRun: true, taskTimeoutMs: 300_000, smokeTimeoutMs: 8000 });
     for (const v of ['true', '0', 'no', 'FALSE ', '']) assert.equal(loadConfig({ ...VALID_ENV, SKIPPER_DRY_RUN: v }).skipper.dryRun, true, v);
     assert.equal(loadConfig({ ...VALID_ENV, SKIPPER_DRY_RUN: 'false' }).skipper.dryRun, false);
     assert.deepEqual(loadConfig({ ...VALID_ENV, SEMAPHORE_ALLOWED_TEMPLATES: ' 13, 9,13 ' }).semaphore.allowedTemplates, [13, 9]);
     const bad = (over: Record<string, string>) => () => loadConfig({ ...VALID_ENV, ...over });
+    // .env viejo con 12/14 (fuera del alcance de Skipper): se ignoran con aviso, no abortan y nunca reabren el inventario completo.
+    const legacy = loadConfig({ ...VALID_ENV, SEMAPHORE_ALLOWED_TEMPLATES: '9,10,11,12,13,14,15' });
+    assert.deepEqual([legacy.semaphore.allowedTemplates, legacy.ignoredLegacyEnv], [
+        [9, 10, 11, 13, 15], ['SEMAPHORE_ALLOWED_TEMPLATES=12 (Proxmox Iptables)', 'SEMAPHORE_ALLOWED_TEMPLATES=14 (1: xServerSQL)']
+    ]);
+    assert.deepEqual(loadConfig({ ...VALID_ENV, SEMAPHORE_ALLOWED_TEMPLATES: '12,14' }).semaphore.allowedTemplates, []);
+    // Variables SEMAPHORE_TEMPLATE_* legadas tampoco abortan aquí: las filtra el catálogo (ver releaseCatalog.test.ts).
+    assert.equal(loadConfig({ ...VALID_ENV, SEMAPHORE_TEMPLATE_XBACKEND: '17' }).releaseTemplateEnv['SEMAPHORE_TEMPLATE_XBACKEND'], '17');
     assert.throws(bad({ SEMAPHORE_ALLOWED_TEMPLATES: '9,16' }), /SEMAPHORE_ALLOWED_TEMPLATES/);
     assert.throws(bad({ SEMAPHORE_ALLOWED_TEMPLATES: '9,x' }), /SEMAPHORE_ALLOWED_TEMPLATES/);
     assert.throws(bad({ SEMAPHORE_PROJECT_ID: '2' }), /SEMAPHORE_PROJECT_ID/);
@@ -165,8 +174,11 @@ test('loadConfig (Ola 4): defaults fail-safe y whitelist cerrada que el entorno 
 
 test('.env.example documenta las variables de Ola 4 sin secretos', () => {
     const example = readFileSync(join(__dirname, '..', '.env.example'), 'utf8');
-    for (const line of ['SEMAPHORE_URL=http://100.64.0.14:3000', 'SEMAPHORE_API_TOKEN=', 'SEMAPHORE_PROJECT_ID=1', 'SEMAPHORE_ALLOWED_TEMPLATES=9,10,11,12,13,14,15',
+    for (const line of ['SEMAPHORE_URL=http://100.64.0.14:3000', 'SEMAPHORE_API_TOKEN=', 'SEMAPHORE_PROJECT_ID=1', 'SEMAPHORE_ALLOWED_TEMPLATES=9,10,11,13,15',
         'SKIPPER_DRY_RUN=true', 'SKIPPER_TASK_TIMEOUT_MS=300000', 'SKIPPER_SMOKE_TIMEOUT_MS=8000']) {
         assert.match(example, new RegExp(`^${line.replace(/[.]/g, '\\.')}$`, 'm'), line);
     }
+    // Overrides del catálogo: solo cpanel-client (stack xManager); los legados no se documentan como configurables.
+    assert.match(example, /^SEMAPHORE_TEMPLATE_CPANEL_CLIENT=$/m);
+    assert.doesNotMatch(example, /^SEMAPHORE_TEMPLATE_(BACKUP_XSERVERSQL|XSERVERSQL|XBACKEND|CPANEL_ADMIN|PROXMOX_IPTABLES)=/m);
 });
